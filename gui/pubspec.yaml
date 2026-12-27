@@ -1,7 +1,7 @@
 name: vrc_clock_gui
 description: 简洁的 VRChat OSC 报时桌面界面。
 publish_to: 'none'
-version: 2.1.1+23
+version: 2.1.2+24
 
 environment:
   sdk: ^3.13.0

@@ -533,6 +533,22 @@ String normalizeLiveRoomId(String input) {
   return '$id';
 }
 
+Map<String, Object> buildBilibiliAuthPayload({
+  required int roomId,
+  required String token,
+  required String buvid3,
+}) {
+  return <String, Object>{
+    'uid': 0,
+    'roomid': roomId,
+    'protover': 2,
+    'platform': 'web',
+    'type': 2,
+    'key': token,
+    'buvid': buvid3,
+  };
+}
+
 class BilibiliLiveClient {
   BilibiliLiveClient({
     required this.onEvent,
@@ -556,6 +572,7 @@ class BilibiliLiveClient {
   DateTime? _lastPacketAt;
   String _roomInput = '';
   String? _cookie;
+  String? _buvid3;
   String? _mixin;
   DateTime? _credentialsAt;
 
@@ -808,6 +825,7 @@ class BilibiliLiveClient {
       throw const LiveClientException('无法获取 Bilibili 匿名访问标识。');
     }
     _cookie = 'buvid3=${fingerData['b_3']}; buvid4=${fingerData['b_4'] ?? ''}';
+    _buvid3 = '${fingerData['b_3']}';
     final nav = await _getJson(
       Uri.parse('https://api.bilibili.com/x/web-interface/nav'),
       referer: 'https://www.bilibili.com/',
@@ -868,14 +886,13 @@ class BilibiliLiveClient {
     _sendPacket(
       socket,
       7,
-      jsonEncode(<String, Object>{
-        'uid': 0,
-        'roomid': roomId,
-        'protover': 2,
-        'platform': 'web',
-        'type': 2,
-        'key': token,
-      }),
+      jsonEncode(
+        buildBilibiliAuthPayload(
+          roomId: roomId,
+          token: token,
+          buvid3: _buvid3 ?? '',
+        ),
+      ),
     );
   }
 

@@ -98,6 +98,18 @@ void main() {
     );
   });
 
+  test('anonymous WS auth carries buvid for rooms that hide danmaku', () {
+    final payload = buildBilibiliAuthPayload(
+      roomId: 1887757077,
+      token: 'token',
+      buvid3: 'BUVID3-VALUE',
+    );
+    expect(payload['uid'], 0);
+    expect(payload['buvid'], 'BUVID3-VALUE');
+    expect(payload['roomid'], 1887757077);
+    expect(payload['protover'], 2);
+  });
+
   test('decodes zlib-wrapped and plain live packets', () {
     final plain = _packet(5, utf8.encode(jsonEncode(_danmaku())));
     final zipped = _zlibPacket(_danmaku(text: '压缩弹幕'));
