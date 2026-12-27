@@ -227,6 +227,7 @@ Future<void> _pumpApp(
       translationService: translationService ?? _FakeTranslationService(),
       translationOscSender: translationOscSender,
       enableFloatingBridge: false,
+      enableVrHud: false,
       settingsStore: settingsStore ?? _MemorySettingsStore(),
     ),
   );
@@ -2028,6 +2029,36 @@ void main() {
     expect(find.text('尚未翻译'), findsOneWidget);
     await tester.tap(find.byKey(const Key('translate-close-button')));
     await tester.pumpAndSettle();
+    await _unmount(tester);
+  });
+
+  testWidgets('VR HUD page previews content and persists display options', (
+    tester,
+  ) async {
+    final store = _MemorySettingsStore();
+    await _pumpApp(tester, _buildRunner(), settingsStore: store);
+    await tester.tap(find.byKey(const Key('nav-vr-hud')));
+    await tester.pump();
+    expect(find.text('VR HUD 预览'), findsOneWidget);
+    expect(find.byKey(const Key('vr-hud-preview')), findsOneWidget);
+    expect(find.text('未启动'), findsOneWidget);
+    expect(find.textContaining('GPU '), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('vr-hud-show-clock-toggle')));
+    await tester.pump();
+    expect(store.value!.vrHudShowClock, isFalse);
+    await tester.tap(find.byKey(const Key('vr-hud-show-hardware-toggle')));
+    await tester.pump();
+    expect(store.value!.vrHudShowHardware, isFalse);
+    expect(find.textContaining('GPU '), findsNothing);
+
+    final topLeft = find.byKey(const Key('vr-hud-position-top-left'));
+    await tester.ensureVisible(topLeft);
+    await tester.pump();
+    await tester.tap(topLeft);
+    await tester.pump();
+    expect(store.value!.vrHudPosition, 'top-left');
+
     await _unmount(tester);
   });
 }

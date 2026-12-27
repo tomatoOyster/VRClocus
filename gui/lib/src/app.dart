@@ -34,6 +34,7 @@ class VrcClockApp extends StatelessWidget {
     this.pickSettingsExportPath,
     this.pickSettingsImportPath,
     this.enableFloatingBridge = true,
+    this.enableVrHud = true,
     this.settingsStore,
   });
 
@@ -53,6 +54,7 @@ class VrcClockApp extends StatelessWidget {
   final SettingsExportPathPicker? pickSettingsExportPath;
   final SettingsImportPathPicker? pickSettingsImportPath;
   final bool enableFloatingBridge;
+  final bool enableVrHud;
   final SettingsStore? settingsStore;
 
   @override
@@ -100,6 +102,7 @@ class VrcClockApp extends StatelessWidget {
           pickSettingsExportPath: pickSettingsExportPath,
           pickSettingsImportPath: pickSettingsImportPath,
           enableFloatingBridge: enableFloatingBridge,
+          enableVrHud: enableVrHud,
           settingsStore: settingsStore,
           onReloadRequested: reload,
         ),

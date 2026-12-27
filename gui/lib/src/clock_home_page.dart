@@ -31,6 +31,7 @@ enum _FeatureMode {
   network,
   translation,
   location,
+  vrHud,
   settings,
   about,
 }
@@ -73,6 +74,7 @@ class ClockHomePage extends StatefulWidget {
     this.translationService,
     this.translationOscSender,
     this.enableFloatingBridge = true,
+    this.enableVrHud = true,
     this.settingsStore,
   });
 
@@ -93,6 +95,7 @@ class ClockHomePage extends StatefulWidget {
   final TranslationService? translationService;
   final MessageSender? translationOscSender;
   final bool enableFloatingBridge;
+  final bool enableVrHud;
   final SettingsStore? settingsStore;
 
   @override
@@ -160,6 +163,11 @@ class _ClockHomePageState extends State<ClockHomePage> {
   bool _locationShowAccuracy = true;
   bool _locationMultiline = false;
   bool _locationUseManual = false;
+  bool _vrHudShowClock = true;
+  bool _vrHudShowHardware = true;
+  bool _vrHudShowNetwork = true;
+  bool _vrHudShowTranslation = true;
+  String _vrHudPosition = 'bottom-right';
   String? _intervalError;
   String? _hardwareIntervalError;
   String? _networkIntervalError;
@@ -207,6 +215,12 @@ class _ClockHomePageState extends State<ClockHomePage> {
   bool _updateChecked = false;
   String? _updateError;
   bool _settingsTransferBusy = false;
+  bool _vrHudRunning = false;
+  Process? _vrHudProcess;
+  String _vrHudStatusRaw = '';
+  String _vrHudErrorMessage = '';
+  String _vrHudLastState = '';
+  String _vrHudLatestTranslation = '';
 
   @override
   void initState() {
@@ -218,6 +232,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
       'network' => _FeatureMode.network,
       'translation' => _FeatureMode.translation,
       'location' => _FeatureMode.location,
+      'vr-hud' => _FeatureMode.vrHud,
       'settings' => _FeatureMode.settings,
       'about' => _FeatureMode.about,
       _ => _FeatureMode.clock,
@@ -255,6 +270,11 @@ class _ClockHomePageState extends State<ClockHomePage> {
     _locationShowAccuracy = stored.locationShowAccuracy;
     _locationMultiline = stored.locationMultiline;
     _locationUseManual = stored.locationUseManual;
+    _vrHudShowClock = stored.vrHudShowClock;
+    _vrHudShowHardware = stored.vrHudShowHardware;
+    _vrHudShowNetwork = stored.vrHudShowNetwork;
+    _vrHudShowTranslation = stored.vrHudShowTranslation;
+    _vrHudPosition = stored.vrHudPosition;
     _translationProvider = translationProviderFromId(
       stored.translationProvider,
     );
@@ -404,12 +424,19 @@ class _ClockHomePageState extends State<ClockHomePage> {
       if (!mounted) {
         return;
       }
-      if (_mode == _FeatureMode.hardware || _hardwareRunner.isRunning) {
+      if (_mode == _FeatureMode.hardware ||
+          _mode == _FeatureMode.vrHud ||
+          _hardwareRunner.isRunning ||
+          _vrHudRunning) {
         _refreshHardwareSnapshot();
       }
-      if (_mode == _FeatureMode.network || _networkRunner.isRunning) {
+      if (_mode == _FeatureMode.network ||
+          _mode == _FeatureMode.vrHud ||
+          _networkRunner.isRunning ||
+          _vrHudRunning) {
         unawaited(_refreshNetworkSnapshot());
       }
+      _tickVrHud();
       setState(() {});
     });
   }
@@ -419,6 +446,8 @@ class _ClockHomePageState extends State<ClockHomePage> {
     _previewTimer?.cancel();
     _translationModelsDebounce?.cancel();
     _floatingBridge?.stop();
+    _vrHudProcess?.kill();
+    _deleteVrHudFilesSync();
     _intervalController.dispose();
     _hardwareIntervalController.dispose();
     _hardwarePrefixController.dispose();
@@ -1499,6 +1528,10 @@ class _ClockHomePageState extends State<ClockHomePage> {
       return;
     }
     final now = DateTime.now();
+    final hudTranslation = '$sourceText → $translatedText'.replaceAll(
+      RegExp(r'\s+'),
+      ' ',
+    );
     final index = _translationHistory.indexWhere(
       (entry) =>
           entry.sourceText == sourceText &&
@@ -1539,7 +1572,11 @@ class _ClockHomePageState extends State<ClockHomePage> {
           }
         }
       }
+      _vrHudLatestTranslation = hudTranslation;
     });
+    if (_vrHudRunning) {
+      _writeVrHudState(force: true);
+    }
     _saveSettings();
   }
 
@@ -1837,6 +1874,330 @@ class _ClockHomePageState extends State<ClockHomePage> {
     );
   }
 
+  String get _vrHudDirectory {
+    final appData = Platform.environment['APPDATA'];
+    if (appData == null || appData.isEmpty) {
+      return Directory.systemTemp.path;
+    }
+    return '$appData${Platform.pathSeparator}VRClocus';
+  }
+
+  String get _vrHudStatePath =>
+      '$_vrHudDirectory${Platform.pathSeparator}vr_hud_state.txt';
+
+  String get _vrHudStatusPath =>
+      '$_vrHudDirectory${Platform.pathSeparator}vr_hud_status.txt';
+
+  void _deleteVrHudFilesSync() {
+    for (final path in <String>[
+      _vrHudStatePath,
+      _vrHudStatusPath,
+      '$_vrHudStatePath.a.png',
+      '$_vrHudStatePath.b.png',
+    ]) {
+      try {
+        final file = File(path);
+        if (file.existsSync()) {
+          file.deleteSync();
+        }
+      } on FileSystemException {
+        // Best effort cleanup only.
+      }
+    }
+    _vrHudLastState = '';
+  }
+
+  String _buildVrHudState() {
+    final values = <String, String>{};
+    if (_vrHudShowClock) {
+      final now = _runner.now();
+      final local = _timeZone.dateTimeAt(now);
+      values['time'] =
+          '${_two(local.hour)}:${_two(local.minute)}:${_two(local.second)}';
+      final weekday = const <String>[
+        '周一',
+        '周二',
+        '周三',
+        '周四',
+        '周五',
+        '周六',
+        '周日',
+      ][local.weekday - 1];
+      values['date'] =
+          '${local.year}-${_two(local.month)}-${_two(local.day)} $weekday · ${_timeZone.label}';
+    }
+    var lineIndex = 1;
+    void addLine(String value) {
+      values['line${lineIndex++}'] = value;
+    }
+
+    if (_vrHudShowHardware) {
+      final snapshot = _hardwareSnapshot;
+      if (snapshot == null) {
+        addLine('硬件数据采样中…');
+      } else {
+        final temperature = snapshot.temperatureCelsius == null
+            ? 'Temp --'
+            : 'Temp ${snapshot.temperatureCelsius!.round()}C';
+        addLine(
+          'CPU ${snapshot.cpuUsagePercent.round()}% · $temperature · '
+          '${_formatFrequencyGhz(snapshot.cpuFrequencyMhz)}',
+        );
+        final gpu = snapshot.gpuUsagePercent == null
+            ? '--'
+            : '${snapshot.gpuUsagePercent!.round()}%';
+        final vram = snapshot.gpuMemoryUsagePercent == null
+            ? '--'
+            : '${snapshot.gpuMemoryUsagePercent!.round()}%';
+        addLine(
+          'GPU $gpu · VRAM $vram · RAM ${snapshot.memoryUsagePercent.round()}%',
+        );
+      }
+    }
+    if (_vrHudShowNetwork) {
+      final snapshot = _networkSnapshot;
+      if (snapshot == null) {
+        addLine('网络数据采样中…');
+      } else {
+        final vrchatLatency = snapshot.vrchatLatencyMs == null
+            ? '--'
+            : '${snapshot.vrchatLatencyMs}ms';
+        final ping = snapshot.latencyMs == null
+            ? '--'
+            : '${snapshot.latencyMs}ms';
+        addLine('VRChat 延迟 $vrchatLatency · Ping $ping');
+        final download = snapshot.downloadBytesPerSecond == null
+            ? '--'
+            : formatNetworkRate(snapshot.downloadBytesPerSecond!);
+        final upload = snapshot.uploadBytesPerSecond == null
+            ? '--'
+            : formatNetworkRate(snapshot.uploadBytesPerSecond!);
+        addLine('Down $download · Up $upload');
+      }
+    }
+    if (_vrHudShowTranslation) {
+      values['translation'] = _vrHudLatestTranslation.isEmpty
+          ? '尚无译文，使用翻译后显示'
+          : _vrHudLatestTranslation;
+    }
+    final buffer = StringBuffer();
+    for (final key in <String>[
+      'time',
+      'date',
+      for (var i = 1; i <= 6; i++) 'line$i',
+      'translation',
+    ]) {
+      final value = values[key];
+      if (value != null) {
+        buffer.writeln('$key=${value.replaceAll(RegExp(r'\s+'), ' ').trim()}');
+      }
+    }
+    return buffer.toString();
+  }
+
+  void _writeVrHudState({bool force = false}) {
+    if (!_vrHudRunning) {
+      return;
+    }
+    final text = _buildVrHudState();
+    if (!force && text == _vrHudLastState) {
+      return;
+    }
+    try {
+      final directory = Directory(_vrHudDirectory);
+      if (!directory.existsSync()) {
+        directory.createSync(recursive: true);
+      }
+      File(_vrHudStatePath).writeAsStringSync(text, flush: true);
+      _vrHudLastState = text;
+    } on FileSystemException catch (error) {
+      _vrHudErrorMessage = '写入 VR HUD 数据失败：${error.message}';
+    }
+  }
+
+  void _tickVrHud() {
+    if (!_vrHudRunning) {
+      return;
+    }
+    try {
+      final raw = File(_vrHudStatusPath).readAsStringSync().trim();
+      if (raw != _vrHudStatusRaw) {
+        _vrHudStatusRaw = raw;
+        if (raw.startsWith('error=')) {
+          _vrHudErrorMessage = _vrHudFriendlyError(raw.substring(6).trim());
+        } else {
+          _vrHudErrorMessage = '';
+        }
+      }
+    } on FileSystemException {
+      // The helper may not have written its first status yet.
+    }
+    _writeVrHudState();
+  }
+
+  String _vrHudFriendlyError(String detail) {
+    final lower = detail.toLowerCase();
+    if (detail.contains('Installation path') ||
+        lower.contains('steamvr') ||
+        lower.contains('init_hmd') ||
+        detail.contains('头显')) {
+      return '未检测到可用的 SteamVR 运行环境。请先安装并启动 SteamVR，连接头显后重试。\n详细信息：$detail';
+    }
+    return detail;
+  }
+
+  Future<void> _startVrHud() async {
+    if (_vrHudRunning) {
+      return;
+    }
+    if (!widget.enableVrHud) {
+      setState(() {
+        _vrHudErrorMessage = '当前运行环境未启用 VR HUD 进程。';
+      });
+      return;
+    }
+    final executable = File(
+      '${File(Platform.resolvedExecutable).parent.path}'
+      '${Platform.pathSeparator}VRClocusVRHud.exe',
+    );
+    if (!executable.existsSync()) {
+      setState(() {
+        _vrHudErrorMessage = '未找到 VRClocusVRHud.exe，请重新安装或构建完整版本。';
+      });
+      return;
+    }
+    if (_vrHudLatestTranslation.isEmpty && _translationHistory.isNotEmpty) {
+      final entry = _translationHistory.first;
+      _vrHudLatestTranslation = '${entry.sourceText} → ${entry.translatedText}'
+          .replaceAll(RegExp(r'\s+'), ' ');
+    }
+    try {
+      final directory = Directory(_vrHudDirectory);
+      if (!directory.existsSync()) {
+        directory.createSync(recursive: true);
+      }
+      File(_vrHudStatusPath).writeAsStringSync('connecting', flush: true);
+      _vrHudStatusRaw = 'connecting';
+      _vrHudErrorMessage = '';
+      _vrHudLastState = '';
+      _vrHudRunning = true;
+      _refreshHardwareSnapshot();
+      unawaited(_refreshNetworkSnapshot());
+      _writeVrHudState(force: true);
+      final process = await Process.start(executable.path, <String>[
+        '--state',
+        _vrHudStatePath,
+        '--status',
+        _vrHudStatusPath,
+        '--position',
+        _vrHudPosition,
+        '--parent',
+        '$pid',
+      ], workingDirectory: executable.parent.path);
+      _vrHudProcess = process;
+      if (mounted) {
+        setState(() {});
+      }
+      unawaited(
+        process.exitCode.then((code) {
+          if (!mounted || _vrHudProcess != process) {
+            return;
+          }
+          String? lastStatus;
+          try {
+            lastStatus = File(_vrHudStatusPath).readAsStringSync().trim();
+          } on FileSystemException {
+            lastStatus = null;
+          }
+          setState(() {
+            _vrHudRunning = false;
+            _vrHudProcess = null;
+            _vrHudStatusRaw = '';
+            if (lastStatus != null && lastStatus.startsWith('error=')) {
+              _vrHudErrorMessage = _vrHudFriendlyError(
+                lastStatus.substring(6).trim(),
+              );
+            } else if (lastStatus == 'stopped') {
+              _vrHudErrorMessage = '';
+            } else if (_vrHudErrorMessage.isEmpty) {
+              _vrHudErrorMessage = 'VR HUD 进程已退出（代码 $code）。';
+            }
+          });
+        }),
+      );
+    } on Object catch (error) {
+      _vrHudRunning = false;
+      _vrHudProcess = null;
+      setState(() {
+        _vrHudErrorMessage = '启动 VR HUD 失败：$error';
+      });
+    }
+  }
+
+  Future<void> _stopVrHud() async {
+    final process = _vrHudProcess;
+    if (!_vrHudRunning && process == null) {
+      return;
+    }
+    setState(() {
+      _vrHudRunning = false;
+      _vrHudProcess = null;
+      _vrHudErrorMessage = '';
+      _vrHudStatusRaw = '';
+    });
+    _deleteVrHudFilesSync();
+    if (process != null) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      try {
+        process.kill();
+      } on Object {
+        // The helper may already have exited after the state file disappeared.
+      }
+    }
+  }
+
+  Future<void> _toggleVrHud() async {
+    if (_vrHudRunning) {
+      await _stopVrHud();
+    } else {
+      await _startVrHud();
+    }
+  }
+
+  Future<void> _setVrHudPosition(String value) async {
+    if (_vrHudPosition == value) {
+      return;
+    }
+    final restart = _vrHudRunning;
+    if (restart) {
+      await _stopVrHud();
+    }
+    if (!mounted) {
+      return;
+    }
+    setState(() => _vrHudPosition = value);
+    _saveSettings();
+    if (restart) {
+      await _startVrHud();
+    }
+  }
+
+  void _setVrHudOption(String key, bool value) {
+    setState(() {
+      if (key == 'clock') {
+        _vrHudShowClock = value;
+      } else if (key == 'hardware') {
+        _vrHudShowHardware = value;
+      } else if (key == 'network') {
+        _vrHudShowNetwork = value;
+      } else if (key == 'translation') {
+        _vrHudShowTranslation = value;
+      }
+    });
+    _saveSettings();
+    _writeVrHudState(force: true);
+  }
+
   void _setMode(_FeatureMode mode) {
     if (_mode == mode) {
       return;
@@ -1861,6 +2222,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
         _FeatureMode.network => 'network',
         _FeatureMode.translation => 'translation',
         _FeatureMode.location => 'location',
+        _FeatureMode.vrHud => 'vr-hud',
         _FeatureMode.settings => 'settings',
         _FeatureMode.about => 'about',
       },
@@ -1910,6 +2272,11 @@ class _ClockHomePageState extends State<ClockHomePage> {
       locationUseManual: _locationUseManual,
       locationManualLatitude: _locationManualLatitudeController.text.trim(),
       locationManualLongitude: _locationManualLongitudeController.text.trim(),
+      vrHudShowClock: _vrHudShowClock,
+      vrHudShowHardware: _vrHudShowHardware,
+      vrHudShowNetwork: _vrHudShowNetwork,
+      vrHudShowTranslation: _vrHudShowTranslation,
+      vrHudPosition: _vrHudPosition,
       translationProvider: _translationProvider.id,
       translationTarget: _translationTarget.id,
       translationBaiduAppId: _translationBaiduAppIdController.text.trim(),
@@ -2009,6 +2376,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
           _FeatureMode.network => networkRunning,
           _FeatureMode.translation => false,
           _FeatureMode.location => locationRunning,
+          _FeatureMode.vrHud => _vrHudRunning,
           _FeatureMode.settings => false,
           _FeatureMode.about => false,
         };
@@ -2046,6 +2414,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
                                   _FeatureMode.network => '网络',
                                   _FeatureMode.translation => '翻译',
                                   _FeatureMode.location => '位置',
+                                  _FeatureMode.vrHud => 'VR HUD',
                                   _FeatureMode.settings => '设置',
                                   _FeatureMode.about => '关于',
                                 },
@@ -2083,6 +2452,9 @@ class _ClockHomePageState extends State<ClockHomePage> {
                                       right = _buildLocationSettingsPanel(
                                         oscLocked: _anyRunning,
                                       );
+                                    } else if (_mode == _FeatureMode.vrHud) {
+                                      left = _buildVrHudPreviewPanel();
+                                      right = _buildVrHudSettingsPanel();
                                     } else if (_mode == _FeatureMode.about) {
                                       left = _buildAboutInfoPanel();
                                       right = _buildAboutLinksPanel();
@@ -2208,6 +2580,14 @@ class _ClockHomePageState extends State<ClockHomePage> {
             selected: _mode == _FeatureMode.location,
             running: locationRunning,
             onTap: () => _setMode(_FeatureMode.location),
+          ),
+          const SizedBox(height: 6),
+          _NavItem(
+            key: const Key('nav-vr-hud'),
+            label: 'VR HUD',
+            selected: _mode == _FeatureMode.vrHud,
+            running: _vrHudRunning,
+            onTap: () => _setMode(_FeatureMode.vrHud),
           ),
           const Spacer(),
           _NavItem(
@@ -3870,6 +4250,388 @@ class _ClockHomePageState extends State<ClockHomePage> {
       5 => '约 1m',
       _ => '约 0.1m',
     };
+  }
+
+  Widget _buildVrHudPreviewPanel() {
+    final values = <String, String>{};
+    for (final line in _buildVrHudState().split('\n')) {
+      final equals = line.indexOf('=');
+      if (equals > 0) {
+        values[line.substring(0, equals)] = line.substring(equals + 1);
+      }
+    }
+    final lines = <String>[
+      for (var i = 1; i <= 6; i++)
+        if (values['line$i'] != null) values['line$i']!,
+    ];
+    final String statusLabel;
+    if (_vrHudRunning) {
+      if (_vrHudStatusRaw == 'connected') {
+        statusLabel = 'SteamVR 已连接，浮窗显示中';
+      } else if (_vrHudStatusRaw.startsWith('error=')) {
+        statusLabel = '连接 SteamVR 失败';
+      } else {
+        statusLabel = '正在连接 SteamVR…';
+      }
+    } else {
+      statusLabel = _vrHudErrorMessage.isEmpty ? '未启动' : '未启动 · 请查看下方提示';
+    }
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'VR HUD 预览',
+                  style: TextStyle(
+                    color: kInk,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: _vrHudRunning ? kAccentSoft : const Color(0xFFF1F3F8),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Text(
+                  statusLabel,
+                  key: const Key('vr-hud-status'),
+                  style: TextStyle(
+                    color: _vrHudRunning ? kAccent : kMuted,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '这是 SteamVR 头显内浮窗的预览。浮窗会跟随头部视角，固定在所选位置，大约每秒刷新一次。',
+            style: TextStyle(color: kMuted, fontSize: 12.5, height: 1.5),
+          ),
+          const SizedBox(height: 18),
+          Container(
+            key: const Key('vr-hud-preview'),
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0F1423),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0xFF515F87)),
+              boxShadow: const <BoxShadow>[
+                BoxShadow(
+                  color: Color(0x33182033),
+                  blurRadius: 22,
+                  offset: Offset(0, 10),
+                ),
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 4,
+                      height: 20,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF818CF8),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                    const SizedBox(width: 9),
+                    const Expanded(
+                      child: Text(
+                        'VRClocus  ·  STEAMVR HUD',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Color(0xFF818CF8),
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      '跟随视野显示',
+                      style: TextStyle(
+                        color: Color(0xFF94A3B8),
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+                if (values['time'] != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    values['time']!,
+                    style: const TextStyle(
+                      color: Color(0xFFF8FAFC),
+                      fontSize: 44,
+                      fontWeight: FontWeight.w700,
+                      height: 1.05,
+                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  if (values['date'] != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      values['date']!,
+                      style: const TextStyle(
+                        color: Color(0xFF94A3B8),
+                        fontSize: 13.5,
+                      ),
+                    ),
+                  ],
+                ],
+                if (lines.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  for (final line in lines)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        line,
+                        style: const TextStyle(
+                          color: Color(0xFFF8FAFC),
+                          fontSize: 14.5,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                ],
+                if (values['translation'] != null) ...[
+                  const SizedBox(height: 12),
+                  const Divider(height: 1, color: Color(0x55818CF8)),
+                  const SizedBox(height: 12),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(top: 1),
+                        child: Text(
+                          '翻译',
+                          style: TextStyle(
+                            color: Color(0xFF818CF8),
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          values['translation']!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xFFD6DEFA),
+                            fontSize: 14.5,
+                            height: 1.4,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (_vrHudErrorMessage.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Container(
+              key: const Key('vr-hud-error'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF4F4),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFF5C6C6)),
+              ),
+              child: Text(
+                _vrHudErrorMessage,
+                style: const TextStyle(
+                  color: kDanger,
+                  fontSize: 12,
+                  height: 1.45,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              FilledButton(
+                key: const Key('vr-hud-start-stop-button'),
+                onPressed: widget.enableVrHud
+                    ? () => unawaited(_toggleVrHud())
+                    : null,
+                style: FilledButton.styleFrom(
+                  backgroundColor: _vrHudRunning
+                      ? const Color(0xFF4B5563)
+                      : kAccent,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 44),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  textStyle: _buttonTextStyle(fontSize: 13),
+                ),
+                child: Text(_vrHudRunning ? '停止 VR HUD' : '启动 VR HUD'),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  _vrHudRunning
+                      ? '停止后可重新选择显示位置。关闭 VRClocus 时也会自动停止。'
+                      : '请先启动 SteamVR 和头显，再点击启动。',
+                  style: const TextStyle(
+                    color: kMuted,
+                    fontSize: 11.5,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVrHudSettingsPanel() {
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'VR HUD 设置',
+            style: TextStyle(
+              color: kInk,
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '通过 SteamVR Overlay 把信息显示在头显视野里，不需要切回桌面。',
+            style: TextStyle(color: kMuted, fontSize: 12.5, height: 1.5),
+          ),
+          const SizedBox(height: 18),
+          const _FieldLabel('显示内容'),
+          _VrHudSwitchTile(
+            key: const Key('vr-hud-show-clock-toggle'),
+            title: '时间与日期',
+            subtitle: '当前时区的时间、日期和星期',
+            value: _vrHudShowClock,
+            onChanged: (value) => _setVrHudOption('clock', value),
+          ),
+          _VrHudSwitchTile(
+            key: const Key('vr-hud-show-hardware-toggle'),
+            title: '硬件状态',
+            subtitle: 'CPU、温度、频率、GPU、显存和内存',
+            value: _vrHudShowHardware,
+            onChanged: (value) => _setVrHudOption('hardware', value),
+          ),
+          _VrHudSwitchTile(
+            key: const Key('vr-hud-show-network-toggle'),
+            title: '网络状态',
+            subtitle: 'VRChat 延迟、Ping、下载和上传速度',
+            value: _vrHudShowNetwork,
+            onChanged: (value) => _setVrHudOption('network', value),
+          ),
+          _VrHudSwitchTile(
+            key: const Key('vr-hud-show-translation-toggle'),
+            title: '翻译译文',
+            subtitle: '显示最近一次翻译结果（尚未翻译时显示提示）',
+            value: _vrHudShowTranslation,
+            onChanged: (value) => _setVrHudOption('translation', value),
+          ),
+          const SizedBox(height: 18),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 16),
+          const _FieldLabel('显示位置'),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _vrHudPositionButton('bottom-right', '视野右下'),
+              _vrHudPositionButton('top-left', '视野左上'),
+              _vrHudPositionButton('bottom-center', '视野底部居中'),
+            ],
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            '浮窗始终朝向你的视野并跟随头部移动。运行时更改位置会自动重启浮窗。',
+            style: TextStyle(color: kMuted, fontSize: 11.5, height: 1.45),
+          ),
+          const SizedBox(height: 18),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 16),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF3F5FF),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: kBorder),
+            ),
+            child: const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '工作方式',
+                  style: TextStyle(
+                    color: kInk,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                SizedBox(height: 6),
+                Text(
+                  'VRClocus 会启动独立的 VRClocusVRHud.exe，通过 SteamVR OpenVR Overlay 显示只读浮窗。它不会截屏、不会读取键鼠，也不会修改 VRChat。',
+                  style: TextStyle(color: kMuted, fontSize: 11.8, height: 1.5),
+                ),
+                SizedBox(height: 6),
+                Text(
+                  '需要已安装并运行 SteamVR，已连接支持 OpenVR 的头显（如 Valve Index、HTC Vive、Meta Quest Link 等）。',
+                  style: TextStyle(color: kMuted, fontSize: 11.8, height: 1.5),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _vrHudPositionButton(String value, String label) {
+    final selected = _vrHudPosition == value;
+    return OutlinedButton(
+      key: Key('vr-hud-position-$value'),
+      onPressed: () => unawaited(_setVrHudPosition(value)),
+      style: OutlinedButton.styleFrom(
+        backgroundColor: selected ? kAccentSoft : Colors.white,
+        foregroundColor: selected ? kAccent : kInk,
+        side: BorderSide(color: selected ? kAccent : kBorder),
+        minimumSize: const Size(0, 40),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        textStyle: _buttonTextStyle(fontSize: 12.5),
+      ),
+      child: Text(label),
+    );
   }
 
   Widget _buildLocationPreviewPanel() {
@@ -5612,6 +6374,45 @@ class _ClockHomePageState extends State<ClockHomePage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _VrHudSwitchTile extends StatelessWidget {
+  const _VrHudSwitchTile({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String title;
+  final String subtitle;
+  final bool value;
+  final void Function(bool) onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      dense: true,
+      title: Text(
+        title,
+        style: const TextStyle(
+          color: kInk,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      subtitle: Text(
+        subtitle,
+        style: const TextStyle(color: kMuted, fontSize: 11.5),
+      ),
+      value: value,
+      onChanged: onChanged,
+      activeThumbColor: Colors.white,
+      activeTrackColor: kAccent,
     );
   }
 }

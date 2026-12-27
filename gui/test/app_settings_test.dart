@@ -55,6 +55,11 @@ AppSettings _customSettings() {
     locationUseManual: true,
     locationManualLatitude: '31.2304',
     locationManualLongitude: '121.4737',
+    vrHudShowClock: false,
+    vrHudShowHardware: false,
+    vrHudShowNetwork: true,
+    vrHudShowTranslation: true,
+    vrHudPosition: 'top-left',
     translationProvider: 'deepseek',
     translationTarget: 'russian',
     translationBaiduAppId: 'baidu-app',
@@ -110,6 +115,11 @@ void main() {
     expect(settings.locationUseManual, isFalse);
     expect(settings.locationManualLatitude, isEmpty);
     expect(settings.locationManualLongitude, isEmpty);
+    expect(settings.vrHudShowClock, isTrue);
+    expect(settings.vrHudShowHardware, isTrue);
+    expect(settings.vrHudShowNetwork, isTrue);
+    expect(settings.vrHudShowTranslation, isTrue);
+    expect(settings.vrHudPosition, 'bottom-right');
     expect(
       settings.translationOpenaiUrl,
       'https://api.openai.com/v1/chat/completions',
@@ -221,6 +231,20 @@ void main() {
     expect(entry.favorite, isTrue);
     expect(entry.createdAt.toUtc(), DateTime.utc(2026, 12, 27, 8, 30));
     expect(settings.translationSystemPrompt, '自定义翻译提示词');
+    expect(settings.vrHudShowClock, isFalse);
+    expect(settings.vrHudShowHardware, isFalse);
+    expect(settings.vrHudShowNetwork, isTrue);
+    expect(settings.vrHudShowTranslation, isTrue);
+    expect(settings.vrHudPosition, 'top-left');
+    expect(
+      AppSettings.fromJson(<String, dynamic>{'mode': 'vr-hud'}).mode,
+      'vr-hud',
+    );
+    expect(
+      AppSettings.fromJson(<String, dynamic>{'vrHudPosition': 'wrong'})
+          .vrHudPosition,
+      'bottom-right',
+    );
     expect(
       AppSettings.fromJson(<String, dynamic>{'mode': 'settings'}).mode,
       'settings',

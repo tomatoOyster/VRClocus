@@ -1,6 +1,6 @@
 name: vrc_clock
 description: 通过 VRChat OSC 持续发送可配置时区、日期、UTC 显示和精度的报时命令行工具。
-version: 1.2.0
+version: 2.0.0
 publish_to: none
 
 environment:

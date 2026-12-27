@@ -57,6 +57,11 @@ class AppSettings {
     this.locationUseManual = false,
     this.locationManualLatitude = '',
     this.locationManualLongitude = '',
+    this.vrHudShowClock = true,
+    this.vrHudShowHardware = true,
+    this.vrHudShowNetwork = true,
+    this.vrHudShowTranslation = true,
+    this.vrHudPosition = 'bottom-right',
     this.translationProvider = 'google',
     this.translationTarget = 'english',
     this.translationBaiduAppId = '',
@@ -126,6 +131,11 @@ class AppSettings {
   final bool locationUseManual;
   final String locationManualLatitude;
   final String locationManualLongitude;
+  final bool vrHudShowClock;
+  final bool vrHudShowHardware;
+  final bool vrHudShowNetwork;
+  final bool vrHudShowTranslation;
+  final String vrHudPosition;
   final String translationProvider;
   final String translationTarget;
   final String translationBaiduAppId;
@@ -173,6 +183,7 @@ class AppSettings {
         'network',
         'translation',
         'location',
+        'vr-hud',
         'settings',
         'about',
       }, defaults.mode),
@@ -324,6 +335,24 @@ class AppSettings {
         json['locationManualLongitude'],
         defaults.locationManualLongitude,
       ),
+      vrHudShowClock: _bool(json['vrHudShowClock'], defaults.vrHudShowClock),
+      vrHudShowHardware: _bool(
+        json['vrHudShowHardware'],
+        defaults.vrHudShowHardware,
+      ),
+      vrHudShowNetwork: _bool(
+        json['vrHudShowNetwork'],
+        defaults.vrHudShowNetwork,
+      ),
+      vrHudShowTranslation: _bool(
+        json['vrHudShowTranslation'],
+        defaults.vrHudShowTranslation,
+      ),
+      vrHudPosition: _oneOf(json['vrHudPosition'], const <String>{
+        'bottom-right',
+        'top-left',
+        'bottom-center',
+      }, defaults.vrHudPosition),
       translationProvider: translationProviderFromId(
         json['translationProvider'] is String
             ? json['translationProvider'] as String
@@ -451,6 +480,11 @@ class AppSettings {
       'locationUseManual': locationUseManual,
       'locationManualLatitude': locationManualLatitude,
       'locationManualLongitude': locationManualLongitude,
+      'vrHudShowClock': vrHudShowClock,
+      'vrHudShowHardware': vrHudShowHardware,
+      'vrHudShowNetwork': vrHudShowNetwork,
+      'vrHudShowTranslation': vrHudShowTranslation,
+      'vrHudPosition': vrHudPosition,
       'translationProvider': translationProvider,
       'translationTarget': translationTarget,
       'translationBaiduAppId': translationBaiduAppId,

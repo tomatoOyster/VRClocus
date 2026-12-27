@@ -1,2 +1,2 @@
 /// The released CLI version, also shown by `vrc_clock --version`.
-const String packageVersion = '1.2.0';
+const String packageVersion = '2.0.0';

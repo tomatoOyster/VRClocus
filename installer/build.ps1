@@ -10,7 +10,7 @@ $payloadDir = Join-Path $workDir 'payload'
 $payloadZip = Join-Path $workDir 'VrcClockPayload.zip'
 $manifestPath = Join-Path $sourceDir 'app.manifest'
 $iconPath = Join-Path $root 'gui\windows\runner\resources\app_icon.ico'
-$version = '1.2.0'
+$version = '2.0.0'
 $setupPath = Join-Path $distDir ('VRClocus_Setup_' + $version + '.exe')
 
 if (-not (Test-Path -LiteralPath (Join-Path $guiRelease 'VRClocus.exe'))) {
@@ -79,6 +79,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Location helper compilation failed.' }
     ('/out:' + $fileDialogExe) `
     $fileDialogSource
 if ($LASTEXITCODE -ne 0) { throw 'File dialog helper compilation failed.' }
+
+# 0d. Compile the SteamVR OpenVR HUD helper (needs g++/MinGW-w64).
+$vrBuild = Join-Path $root 'vr\build.ps1'
+if (-not (Test-Path -LiteralPath $vrBuild)) {
+    throw 'SteamVR HUD build script vr\build.ps1 was not found.'
+}
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $vrBuild
+if ($LASTEXITCODE -ne 0) { throw 'SteamVR HUD helper compilation failed.' }
 
 if (Test-Path -LiteralPath $workDir) {
     Remove-Item -LiteralPath $workDir -Recurse -Force
