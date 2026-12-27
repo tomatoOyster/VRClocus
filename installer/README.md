@@ -2,7 +2,7 @@
 
 `Installer.cs` 与 `Uninstaller.cs` 是一套自包含的轻量安装器：
 
-- 输出一个安装 exe：`dist\VRClocus_Setup_2.0.0.exe`
+- 输出一个安装 exe：`dist\VRClocus_Setup_2.1.0.exe`
 - 默认安装目录：`D:\VRClocus`，可在界面中修改或通过“浏览...”选择
 - 创建开始菜单入口（启动、卸载）和可选的桌面快捷方式
 - 在当前用户的“应用和功能”中登记卸载信息
@@ -33,6 +33,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build.ps1
 4. 把 `gui\build\windows\x64\runner\Release` 的内容（包含 `VRClocusFloat.exe`、`VRClocusLocation.exe` 和 `VRClocusFileDialog.exe`）复制到临时 payload 目录
 5. 编译 `uninstall.exe`
 6. 生成 payload zip，并把 zip 作为嵌入资源编入单个安装 exe
-7. 输出 `dist\VRClocus_Setup_2.0.0.exe`
+7. 输出 `dist\VRClocus_Setup_2.1.0.exe`
 
 安装包未做代码签名，首次运行时 Windows SmartScreen 可能显示“Windows 已保护你的电脑”；点击“更多信息 → 仍要运行”即可。

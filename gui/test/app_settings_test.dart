@@ -60,6 +60,26 @@ AppSettings _customSettings() {
     vrHudShowNetwork: true,
     vrHudShowTranslation: true,
     vrHudPosition: 'top-left',
+    bilibiliRoomId: '21452505',
+    liveShowDanmaku: false,
+    liveShowGift: true,
+    liveShowGuard: false,
+    liveShowSuperChat: true,
+    liveShowEnter: false,
+    liveShowFollow: true,
+    liveShowShare: true,
+    liveBlockWords: '广告\n加群',
+    liveRegexFilter: '^https?://',
+    liveMaxTextLength: 120,
+    liveUserCooldownSeconds: 5,
+    liveGlobalCooldownSeconds: 3,
+    liveDuplicateWindowSeconds: 60,
+    liveTranslate: true,
+    livePauseOtherTasks: false,
+    liveDanmakuTemplate: '{user}: {text}',
+    liveGiftTemplate: 'GIFT {user} {gift} {count}',
+    liveSuperChatTemplate: 'SC {user} {text}',
+    liveWelcomeTemplate: '{user} {action}',
     translationProvider: 'deepseek',
     translationTarget: 'russian',
     translationBaiduAppId: 'baidu-app',
@@ -120,6 +140,13 @@ void main() {
     expect(settings.vrHudShowNetwork, isTrue);
     expect(settings.vrHudShowTranslation, isTrue);
     expect(settings.vrHudPosition, 'bottom-right');
+    expect(settings.bilibiliRoomId, isEmpty);
+    expect(settings.liveShowDanmaku, isTrue);
+    expect(settings.liveShowFollow, isFalse);
+    expect(settings.liveMaxTextLength, 80);
+    expect(settings.liveGlobalCooldownSeconds, 2);
+    expect(settings.liveTranslate, isFalse);
+    expect(settings.livePauseOtherTasks, isTrue);
     expect(
       settings.translationOpenaiUrl,
       'https://api.openai.com/v1/chat/completions',
@@ -236,6 +263,30 @@ void main() {
     expect(settings.vrHudShowNetwork, isTrue);
     expect(settings.vrHudShowTranslation, isTrue);
     expect(settings.vrHudPosition, 'top-left');
+    expect(settings.bilibiliRoomId, '21452505');
+    expect(settings.liveShowDanmaku, isFalse);
+    expect(settings.liveShowGuard, isFalse);
+    expect(settings.liveShowFollow, isTrue);
+    expect(settings.liveBlockWords, '广告\n加群');
+    expect(settings.liveMaxTextLength, 120);
+    expect(settings.liveUserCooldownSeconds, 5);
+    expect(settings.liveGlobalCooldownSeconds, 3);
+    expect(settings.liveDuplicateWindowSeconds, 60);
+    expect(settings.liveTranslate, isTrue);
+    expect(settings.livePauseOtherTasks, isFalse);
+    expect(settings.liveDanmakuTemplate, '{user}: {text}');
+    expect(settings.liveWelcomeTemplate, '{user} {action}');
+    expect(
+      AppSettings.fromJson(<String, dynamic>{'mode': 'live'}).mode,
+      'live',
+    );
+    expect(
+      AppSettings.fromJson(<String, dynamic>{
+        'liveMaxTextLength': 999,
+        'liveGlobalCooldownSeconds': 0,
+      }).liveMaxTextLength,
+      80,
+    );
     expect(
       AppSettings.fromJson(<String, dynamic>{'mode': 'vr-hud'}).mode,
       'vr-hud',

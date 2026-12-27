@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -15,6 +16,7 @@ import 'hardware_runner.dart';
 import 'hardware_sampler.dart';
 import 'location_runner.dart';
 import 'location_sampler.dart';
+import 'live_bridge.dart';
 import 'network_runner.dart';
 import 'network_sampler.dart';
 import 'settings_backup.dart';
@@ -31,6 +33,7 @@ enum _FeatureMode {
   network,
   translation,
   location,
+  live,
   vrHud,
   settings,
   about,
@@ -221,6 +224,46 @@ class _ClockHomePageState extends State<ClockHomePage> {
   String _vrHudErrorMessage = '';
   String _vrHudLastState = '';
   String _vrHudLatestTranslation = '';
+  late BilibiliLiveClient _liveClient;
+  LiveClientPhase _livePhase = LiveClientPhase.disconnected;
+  String _liveStatusMessage = '未连接';
+  LiveRoomInfo? _liveRoomInfo;
+  final Queue<_LiveOutgoing> _liveQueue = Queue<_LiveOutgoing>();
+  final List<_LiveFeedItem> _liveFeed = <_LiveFeedItem>[];
+  final Map<String, String> _liveTranslationCache = <String, String>{};
+  final Map<int, DateTime> _liveLastUserAt = <int, DateTime>{};
+  final Map<String, DateTime> _liveLastTextAt = <String, DateTime>{};
+  final List<String> _livePausedTasks = <String>[];
+  int _liveReceived = 0;
+  int _liveSent = 0;
+  int _liveFiltered = 0;
+  int _liveIgnored = 0;
+  int _liveDropped = 0;
+  int _liveTranslated = 0;
+  int _liveTranslationFailed = 0;
+  int _liveFeedSequence = 0;
+  bool _liveDraining = false;
+  DateTime _liveNextSendAt = DateTime.fromMillisecondsSinceEpoch(0);
+  String _bilibiliRoomId = '';
+  bool _liveShowDanmaku = true;
+  bool _liveShowGift = true;
+  bool _liveShowGuard = true;
+  bool _liveShowSuperChat = true;
+  bool _liveShowEnter = true;
+  bool _liveShowFollow = false;
+  bool _liveShowShare = false;
+  String _liveBlockWords = '';
+  String _liveRegexFilter = '';
+  int _liveMaxTextLength = 80;
+  int _liveUserCooldownSeconds = 10;
+  int _liveGlobalCooldownSeconds = 2;
+  int _liveDuplicateWindowSeconds = 30;
+  bool _liveTranslate = false;
+  bool _livePauseOtherTasks = true;
+  String _liveDanmakuTemplate = kDefaultLiveDanmakuTemplate;
+  String _liveGiftTemplate = kDefaultLiveGiftTemplate;
+  String _liveSuperChatTemplate = kDefaultLiveSuperChatTemplate;
+  String _liveWelcomeTemplate = kDefaultLiveWelcomeTemplate;
 
   @override
   void initState() {
@@ -232,7 +275,8 @@ class _ClockHomePageState extends State<ClockHomePage> {
       'network' => _FeatureMode.network,
       'translation' => _FeatureMode.translation,
       'location' => _FeatureMode.location,
-      'vr-hud' => _FeatureMode.vrHud,
+      'live' => _FeatureMode.live,
+      'vr-hud' => _FeatureMode.settings,
       'settings' => _FeatureMode.settings,
       'about' => _FeatureMode.about,
       _ => _FeatureMode.clock,
@@ -275,6 +319,26 @@ class _ClockHomePageState extends State<ClockHomePage> {
     _vrHudShowNetwork = stored.vrHudShowNetwork;
     _vrHudShowTranslation = stored.vrHudShowTranslation;
     _vrHudPosition = stored.vrHudPosition;
+    _bilibiliRoomId = stored.bilibiliRoomId;
+    _liveShowDanmaku = stored.liveShowDanmaku;
+    _liveShowGift = stored.liveShowGift;
+    _liveShowGuard = stored.liveShowGuard;
+    _liveShowSuperChat = stored.liveShowSuperChat;
+    _liveShowEnter = stored.liveShowEnter;
+    _liveShowFollow = stored.liveShowFollow;
+    _liveShowShare = stored.liveShowShare;
+    _liveBlockWords = stored.liveBlockWords;
+    _liveRegexFilter = stored.liveRegexFilter;
+    _liveMaxTextLength = stored.liveMaxTextLength;
+    _liveUserCooldownSeconds = stored.liveUserCooldownSeconds;
+    _liveGlobalCooldownSeconds = stored.liveGlobalCooldownSeconds;
+    _liveDuplicateWindowSeconds = stored.liveDuplicateWindowSeconds;
+    _liveTranslate = stored.liveTranslate;
+    _livePauseOtherTasks = stored.livePauseOtherTasks;
+    _liveDanmakuTemplate = stored.liveDanmakuTemplate;
+    _liveGiftTemplate = stored.liveGiftTemplate;
+    _liveSuperChatTemplate = stored.liveSuperChatTemplate;
+    _liveWelcomeTemplate = stored.liveWelcomeTemplate;
     _translationProvider = translationProviderFromId(
       stored.translationProvider,
     );
@@ -301,6 +365,11 @@ class _ClockHomePageState extends State<ClockHomePage> {
         );
     _translationService = widget.translationService ?? TranslationService();
     _updateService = widget.updateService ?? UpdateService();
+    _liveClient = BilibiliLiveClient(
+      onEvent: (event) => unawaited(_handleLiveEvent(event)),
+      onStatus: _handleLiveStatus,
+      onRoomInfo: _handleLiveRoomInfo,
+    );
     _translationHistory = List<TranslationHistoryEntry>.of(
       stored.translationHistory,
     );
@@ -446,6 +515,8 @@ class _ClockHomePageState extends State<ClockHomePage> {
     _previewTimer?.cancel();
     _translationModelsDebounce?.cancel();
     _floatingBridge?.stop();
+    _liveClient.dispose();
+    _liveQueue.clear();
     _vrHudProcess?.kill();
     _deleteVrHudFilesSync();
     _intervalController.dispose();
@@ -1874,6 +1945,354 @@ class _ClockHomePageState extends State<ClockHomePage> {
     );
   }
 
+  bool get _liveActive =>
+      _livePhase == LiveClientPhase.connected ||
+      _livePhase == LiveClientPhase.connecting ||
+      _livePhase == LiveClientPhase.reconnecting;
+
+  void _handleLiveStatus(LiveClientStatus status) {
+    if (!mounted) return;
+    setState(() {
+      _livePhase = status.phase;
+      _liveStatusMessage = status.message;
+    });
+    if (status.phase == LiveClientPhase.disconnected) {
+      _cancelLiveQueue();
+    } else if (status.phase == LiveClientPhase.connected) {
+      _scheduleLiveDrain();
+    }
+  }
+
+  void _handleLiveRoomInfo(LiveRoomInfo room) {
+    if (!mounted) return;
+    setState(() => _liveRoomInfo = room);
+  }
+
+  Future<void> _toggleLive() async {
+    if (_liveActive) {
+      await _liveClient.disconnect();
+      return;
+    }
+    String room;
+    try {
+      room = normalizeLiveRoomId(_bilibiliRoomId);
+    } on LiveClientException catch (error) {
+      setState(() {
+        _livePhase = LiveClientPhase.failed;
+        _liveStatusMessage = error.message;
+      });
+      return;
+    }
+    setState(() {
+      _bilibiliRoomId = room;
+      _liveFeed.clear();
+      _liveQueue.clear();
+      _liveRoomInfo = null;
+      _liveReceived = 0;
+      _liveSent = 0;
+      _liveFiltered = 0;
+      _liveIgnored = 0;
+      _liveDropped = 0;
+      _liveTranslated = 0;
+      _liveTranslationFailed = 0;
+      _liveLastUserAt.clear();
+      _liveLastTextAt.clear();
+      _liveNextSendAt = DateTime.fromMillisecondsSinceEpoch(0);
+      _livePhase = LiveClientPhase.connecting;
+      _liveStatusMessage = '正在连接…';
+    });
+    _saveSettings();
+    if (_livePauseOtherTasks) {
+      _livePausedTasks.clear();
+      if (_runner.isRunning) {
+        _runner.stop();
+        _livePausedTasks.add('报时');
+      }
+      if (_hardwareRunner.isRunning) {
+        _hardwareRunner.stop();
+        _livePausedTasks.add('硬件');
+      }
+      if (_networkRunner.isRunning) {
+        _networkRunner.stop();
+        _livePausedTasks.add('网络');
+      }
+      if (_locationRunner.isRunning) {
+        _locationRunner.stop();
+        _livePausedTasks.add('位置');
+      }
+    }
+    await _liveClient.connect(room);
+  }
+
+  String? _liveFilterReason(String text) {
+    final lower = text.toLowerCase();
+    for (final word in _liveBlockWords.split(RegExp(r'[\n,，]+'))) {
+      final trimmed = word.trim();
+      if (trimmed.isNotEmpty && lower.contains(trimmed.toLowerCase())) {
+        return '关键词「$trimmed」';
+      }
+    }
+    if (_liveRegexFilter.trim().isNotEmpty) {
+      try {
+        if (RegExp(_liveRegexFilter, caseSensitive: false).hasMatch(text)) {
+          return '正则过滤';
+        }
+      } on FormatException catch (error) {
+        return '正则表达式无效：${error.message}';
+      }
+    }
+    return null;
+  }
+
+  bool _liveContainsChinese(String text) =>
+      RegExp(r'[\u4e00-\u9fff]').hasMatch(text);
+
+  void _addLiveFeed(_LiveFeedItem item) {
+    if (!mounted) return;
+    setState(() {
+      _liveFeed.insert(0, item);
+      if (_liveFeed.length > 80) {
+        _liveFeed.removeRange(80, _liveFeed.length);
+      }
+    });
+  }
+
+  void _filterLiveEvent(LiveIncomingEvent event, String reason) {
+    _liveFiltered++;
+    _addLiveFeed(
+      _LiveFeedItem(
+        id: ++_liveFeedSequence,
+        time: DateTime.now(),
+        kind: event.kind,
+        userName: event.userName,
+        rawText: event.text.isEmpty ? event.giftName : event.text,
+        message: '',
+        status: '已过滤',
+        reason: reason,
+      ),
+    );
+  }
+
+  Future<void> _handleLiveEvent(LiveIncomingEvent event) async {
+    if (!mounted) return;
+    _liveReceived++;
+    final enabled = switch (event.kind) {
+      LiveEventKind.danmaku => _liveShowDanmaku,
+      LiveEventKind.gift => _liveShowGift,
+      LiveEventKind.guard => _liveShowGuard,
+      LiveEventKind.superChat => _liveShowSuperChat,
+      LiveEventKind.enter => _liveShowEnter,
+      LiveEventKind.follow => _liveShowFollow,
+      LiveEventKind.share => _liveShowShare,
+    };
+    if (!enabled) {
+      _liveIgnored++;
+      return;
+    }
+    final now = DateTime.now();
+    String? translatedText;
+    var translationFailed = false;
+    if (event.kind == LiveEventKind.danmaku ||
+        event.kind == LiveEventKind.superChat) {
+      final text = cleanLiveText(event.text);
+      if (text.isEmpty) {
+        _filterLiveEvent(event, '内容为空');
+        return;
+      }
+      if (text.length > _liveMaxTextLength) {
+        _filterLiveEvent(event, '超过 $_liveMaxTextLength 字限制（${text.length} 字）');
+        return;
+      }
+      final blocked = _liveFilterReason(text);
+      if (blocked != null) {
+        _filterLiveEvent(event, blocked);
+        return;
+      }
+      final textKey = '${event.kind.name}:${text.toLowerCase()}';
+      if (_liveDuplicateWindowSeconds > 0) {
+        final last = _liveLastTextAt[textKey];
+        if (last != null &&
+            now.difference(last) <
+                Duration(seconds: _liveDuplicateWindowSeconds)) {
+          _filterLiveEvent(event, '重复内容（$_liveDuplicateWindowSeconds 秒内）');
+          return;
+        }
+        _liveLastTextAt[textKey] = now;
+      }
+      final lastUser = _liveLastUserAt[event.uid];
+      if (_liveUserCooldownSeconds > 0 &&
+          lastUser != null &&
+          now.difference(lastUser) <
+              Duration(seconds: _liveUserCooldownSeconds)) {
+        _filterLiveEvent(event, '用户冷却中（$_liveUserCooldownSeconds 秒）');
+        return;
+      }
+      _liveLastUserAt[event.uid] = now;
+      if (_liveTranslate && _liveContainsChinese(text)) {
+        final cacheKey = '${_translationTarget.id}:$text';
+        final cached = _liveTranslationCache[cacheKey];
+        if (cached != null) {
+          translatedText = cached;
+        } else {
+          try {
+            final result = await _translationService.translate(
+              text: text,
+              config: _translationConfigFor(_translationTarget),
+            );
+            if (!mounted) return;
+            translatedText = result;
+            _liveTranslated++;
+            if (_liveTranslationCache.length > 300) {
+              _liveTranslationCache.clear();
+            }
+            _liveTranslationCache[cacheKey] = result;
+          } on Object {
+            if (!mounted) return;
+            translationFailed = true;
+            _liveTranslationFailed++;
+          }
+        }
+      }
+    }
+    final rendered = renderLiveMessage(
+      event,
+      templates: LiveTemplates(
+        danmaku: _liveDanmakuTemplate,
+        gift: _liveGiftTemplate,
+        superChat: _liveSuperChatTemplate,
+        welcome: _liveWelcomeTemplate,
+      ),
+      translatedText: translatedText,
+    );
+    if (rendered.isEmpty) {
+      _filterLiveEvent(event, '模板输出为空');
+      return;
+    }
+    final clipped = clipLiveMessage(rendered);
+    final truncated = clipped != rendered;
+    final item = _LiveFeedItem(
+      id: ++_liveFeedSequence,
+      time: now,
+      kind: event.kind,
+      userName: event.userName,
+      rawText: event.text.isEmpty ? event.giftName : event.text,
+      message: clipped,
+      status: '排队中',
+      reason: translationFailed
+          ? '翻译失败，已使用原文'
+          : truncated
+          ? '已按 144 字符 / 9 行截断'
+          : null,
+      truncated: truncated,
+    );
+    _addLiveFeed(item);
+    if (_liveQueue.length >= 50) {
+      _liveDropped++;
+      _updateLiveFeed(item.id, status: '已丢弃', reason: '发送队列已满');
+      return;
+    }
+    _liveQueue.add(_LiveOutgoing(item.id, clipped));
+    _scheduleLiveDrain();
+  }
+
+  void _updateLiveFeed(int id, {String? status, String? reason}) {
+    if (!mounted) return;
+    final index = _liveFeed.indexWhere((item) => item.id == id);
+    if (index < 0) return;
+    setState(() {
+      _liveFeed[index].status = status ?? _liveFeed[index].status;
+      if (reason != null) _liveFeed[index].reason = reason;
+    });
+  }
+
+  void _cancelLiveQueue() {
+    if (_liveQueue.isEmpty) return;
+    final items = _liveQueue.toList();
+    _liveQueue.clear();
+    for (final item in items) {
+      _updateLiveFeed(item.feedId, status: '已取消');
+    }
+  }
+
+  void _scheduleLiveDrain() {
+    if (_liveDraining) return;
+    _liveDraining = true;
+    unawaited(_drainLiveQueue());
+  }
+
+  Future<void> _drainLiveQueue() async {
+    try {
+      while (mounted && _liveQueue.isNotEmpty) {
+        if (_livePhase != LiveClientPhase.connected) break;
+        final now = DateTime.now();
+        if (now.isBefore(_liveNextSendAt)) {
+          await Future<void>.delayed(_liveNextSendAt.difference(now));
+          continue;
+        }
+        final item = _liveQueue.removeFirst();
+        try {
+          await _sendTranslatedMessage(item.text);
+          _liveSent++;
+          _liveNextSendAt = DateTime.now().add(
+            Duration(seconds: _liveGlobalCooldownSeconds),
+          );
+          _updateLiveFeed(item.feedId, status: '已发送');
+        } on Object catch (error) {
+          _liveDropped++;
+          _updateLiveFeed(item.feedId, status: '发送失败', reason: '$error');
+        }
+      }
+    } finally {
+      _liveDraining = false;
+      if (mounted &&
+          _liveQueue.isNotEmpty &&
+          _livePhase == LiveClientPhase.connected) {
+        _scheduleLiveDrain();
+      }
+    }
+  }
+
+  void _setLiveOption(String key, bool value) {
+    setState(() {
+      if (key == 'danmaku') {
+        _liveShowDanmaku = value;
+      } else if (key == 'gift') {
+        _liveShowGift = value;
+      } else if (key == 'guard') {
+        _liveShowGuard = value;
+      } else if (key == 'superChat') {
+        _liveShowSuperChat = value;
+      } else if (key == 'enter') {
+        _liveShowEnter = value;
+      } else if (key == 'follow') {
+        _liveShowFollow = value;
+      } else if (key == 'share') {
+        _liveShowShare = value;
+      } else if (key == 'translate') {
+        _liveTranslate = value;
+      } else if (key == 'pause') {
+        _livePauseOtherTasks = value;
+      }
+    });
+    _saveSettings();
+  }
+
+  void _setLiveInt(String key, int? value) {
+    if (value == null) return;
+    setState(() {
+      if (key == 'maxLength') {
+        _liveMaxTextLength = value;
+      } else if (key == 'userCooldown') {
+        _liveUserCooldownSeconds = value;
+      } else if (key == 'globalCooldown') {
+        _liveGlobalCooldownSeconds = value;
+      } else if (key == 'duplicateWindow') {
+        _liveDuplicateWindowSeconds = value;
+      }
+    });
+    _saveSettings();
+  }
+
   String get _vrHudDirectory {
     final appData = Platform.environment['APPDATA'];
     if (appData == null || appData.isEmpty) {
@@ -2222,6 +2641,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
         _FeatureMode.network => 'network',
         _FeatureMode.translation => 'translation',
         _FeatureMode.location => 'location',
+        _FeatureMode.live => 'live',
         _FeatureMode.vrHud => 'vr-hud',
         _FeatureMode.settings => 'settings',
         _FeatureMode.about => 'about',
@@ -2277,6 +2697,26 @@ class _ClockHomePageState extends State<ClockHomePage> {
       vrHudShowNetwork: _vrHudShowNetwork,
       vrHudShowTranslation: _vrHudShowTranslation,
       vrHudPosition: _vrHudPosition,
+      bilibiliRoomId: _bilibiliRoomId,
+      liveShowDanmaku: _liveShowDanmaku,
+      liveShowGift: _liveShowGift,
+      liveShowGuard: _liveShowGuard,
+      liveShowSuperChat: _liveShowSuperChat,
+      liveShowEnter: _liveShowEnter,
+      liveShowFollow: _liveShowFollow,
+      liveShowShare: _liveShowShare,
+      liveBlockWords: _liveBlockWords,
+      liveRegexFilter: _liveRegexFilter,
+      liveMaxTextLength: _liveMaxTextLength,
+      liveUserCooldownSeconds: _liveUserCooldownSeconds,
+      liveGlobalCooldownSeconds: _liveGlobalCooldownSeconds,
+      liveDuplicateWindowSeconds: _liveDuplicateWindowSeconds,
+      liveTranslate: _liveTranslate,
+      livePauseOtherTasks: _livePauseOtherTasks,
+      liveDanmakuTemplate: _liveDanmakuTemplate,
+      liveGiftTemplate: _liveGiftTemplate,
+      liveSuperChatTemplate: _liveSuperChatTemplate,
+      liveWelcomeTemplate: _liveWelcomeTemplate,
       translationProvider: _translationProvider.id,
       translationTarget: _translationTarget.id,
       translationBaiduAppId: _translationBaiduAppIdController.text.trim(),
@@ -2376,6 +2816,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
           _FeatureMode.network => networkRunning,
           _FeatureMode.translation => false,
           _FeatureMode.location => locationRunning,
+          _FeatureMode.live => _liveActive,
           _FeatureMode.vrHud => _vrHudRunning,
           _FeatureMode.settings => false,
           _FeatureMode.about => false,
@@ -2414,6 +2855,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
                                   _FeatureMode.network => '网络',
                                   _FeatureMode.translation => '翻译',
                                   _FeatureMode.location => '位置',
+                                  _FeatureMode.live => '直播',
                                   _FeatureMode.vrHud => 'VR HUD',
                                   _FeatureMode.settings => '设置',
                                   _FeatureMode.about => '关于',
@@ -2455,6 +2897,9 @@ class _ClockHomePageState extends State<ClockHomePage> {
                                     } else if (_mode == _FeatureMode.vrHud) {
                                       left = _buildVrHudPreviewPanel();
                                       right = _buildVrHudSettingsPanel();
+                                    } else if (_mode == _FeatureMode.live) {
+                                      left = _buildLivePreviewPanel();
+                                      right = _buildLiveSettingsPanel();
                                     } else if (_mode == _FeatureMode.about) {
                                       left = _buildAboutInfoPanel();
                                       right = _buildAboutLinksPanel();
@@ -2583,17 +3028,18 @@ class _ClockHomePageState extends State<ClockHomePage> {
           ),
           const SizedBox(height: 6),
           _NavItem(
-            key: const Key('nav-vr-hud'),
-            label: 'VR HUD',
-            selected: _mode == _FeatureMode.vrHud,
-            running: _vrHudRunning,
-            onTap: () => _setMode(_FeatureMode.vrHud),
+            key: const Key('nav-live'),
+            label: '直播',
+            selected: _mode == _FeatureMode.live,
+            running: _liveActive,
+            onTap: () => _setMode(_FeatureMode.live),
           ),
           const Spacer(),
           _NavItem(
             key: const Key('nav-settings'),
             label: '设置',
-            selected: _mode == _FeatureMode.settings,
+            selected:
+                _mode == _FeatureMode.settings || _mode == _FeatureMode.vrHud,
             running: false,
             onTap: () => _setMode(_FeatureMode.settings),
           ),
@@ -4252,6 +4698,679 @@ class _ClockHomePageState extends State<ClockHomePage> {
     };
   }
 
+  Widget _buildLivePreviewPanel() {
+    final badge = switch (_livePhase) {
+      LiveClientPhase.connected => '已连接',
+      LiveClientPhase.connecting => '连接中',
+      LiveClientPhase.reconnecting => '重连中',
+      LiveClientPhase.failed => '需要检查',
+      LiveClientPhase.disconnected => '未连接',
+    };
+    final badgeColor = switch (_livePhase) {
+      LiveClientPhase.connected => const Color(0xFF15803D),
+      LiveClientPhase.connecting ||
+      LiveClientPhase.reconnecting => const Color(0xFFB45309),
+      LiveClientPhase.failed => kDanger,
+      LiveClientPhase.disconnected => kMuted,
+    };
+    final room = _liveRoomInfo;
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '直播弹幕桥',
+                  style: TextStyle(
+                    color: kInk,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Container(
+                key: const Key('live-status-badge'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF1F3F8),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Text(
+                  badge,
+                  style: TextStyle(
+                    color: badgeColor,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '读取哔哩哔哩直播间公开弹幕，过滤后通过 VRChat OSC 聊天框显示。只读连接，不需要登录，不会向直播间发言。',
+            style: TextStyle(color: kMuted, fontSize: 12.5, height: 1.5),
+          ),
+          const SizedBox(height: 16),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF7F8FC),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: kBorder),
+            ),
+            child: room == null
+                ? const Text(
+                    '输入直播间号并点击“连接直播”，这里会显示直播间标题、开播状态和在线热度。',
+                    style: TextStyle(
+                      color: kMuted,
+                      fontSize: 12.5,
+                      height: 1.5,
+                    ),
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        room.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: kInk,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          height: 1.35,
+                        ),
+                      ),
+                      const SizedBox(height: 7),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 5,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: room.isLive
+                                  ? const Color(0xFFE9F9EF)
+                                  : const Color(0xFFEDEFF4),
+                              borderRadius: BorderRadius.circular(7),
+                            ),
+                            child: Text(
+                              room.isLive ? '直播中' : '未开播',
+                              style: TextStyle(
+                                color: room.isLive
+                                    ? const Color(0xFF15803D)
+                                    : kMuted,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '房间 ${room.roomId}',
+                            style: const TextStyle(
+                              color: kMuted,
+                              fontSize: 11.5,
+                            ),
+                          ),
+                          if (room.online > 0)
+                            Text(
+                              '热度 ${room.online}',
+                              style: const TextStyle(
+                                color: kMuted,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _liveMetric('收到', _liveReceived),
+              _liveMetric('已发送', _liveSent),
+              _liveMetric('已过滤', _liveFiltered),
+              _liveMetric('已忽略', _liveIgnored),
+              _liveMetric('队列', _liveQueue.length),
+              _liveMetric('翻译', _liveTranslated),
+              _liveMetric('翻译失败', _liveTranslationFailed),
+              _liveMetric('丢弃/失败', _liveDropped),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              FilledButton(
+                key: const Key('live-connect-button'),
+                onPressed: () => unawaited(_toggleLive()),
+                style: FilledButton.styleFrom(
+                  backgroundColor: _liveActive
+                      ? const Color(0xFF4B5563)
+                      : kAccent,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 44),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  textStyle: _buttonTextStyle(fontSize: 13),
+                ),
+                child: Text(_liveActive ? '断开直播' : '连接直播'),
+              ),
+              const SizedBox(width: 10),
+              TextButton(
+                key: const Key('live-clear-feed-button'),
+                onPressed: _liveFeed.isEmpty
+                    ? null
+                    : () => setState(() => _liveFeed.clear()),
+                child: const Text('清空记录'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _liveStatusMessage,
+            key: const Key('live-status-message'),
+            style: TextStyle(
+              color:
+                  _livePhase == LiveClientPhase.failed ||
+                      _livePhase == LiveClientPhase.reconnecting
+                  ? kDanger
+                  : kMuted,
+              fontSize: 12,
+              height: 1.45,
+            ),
+          ),
+          if (_livePausedTasks.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              '连接时已暂停：${_livePausedTasks.join('、')}。断开后不会自动恢复，请在对应页面重新启动。',
+              key: const Key('live-paused-note'),
+              style: const TextStyle(
+                color: kMuted,
+                fontSize: 11.5,
+                height: 1.4,
+              ),
+            ),
+          ],
+          const SizedBox(height: 18),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              const Text(
+                '实时事件',
+                style: TextStyle(
+                  color: kInk,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '显示最近 ${_liveFeed.length > 12 ? 12 : _liveFeed.length} 条',
+                style: const TextStyle(color: kMuted, fontSize: 11.5),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (_liveFeed.isEmpty)
+            Container(
+              key: const Key('live-empty-feed'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF7F8FC),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: kBorder),
+              ),
+              child: const Text(
+                '连接后，收到的弹幕、礼物、进场事件，以及过滤原因和发送结果会显示在这里。',
+                style: TextStyle(color: kMuted, fontSize: 12, height: 1.5),
+              ),
+            )
+          else
+            for (final item in _liveFeed.take(12)) _liveFeedTile(item),
+        ],
+      ),
+    );
+  }
+
+  Widget _liveMetric(String label, int value) {
+    return SizedBox(
+      width: 78,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 7),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF7F8FC),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: kBorder),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '$value',
+              style: const TextStyle(
+                color: kInk,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: kMuted, fontSize: 10.5),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _liveFeedTile(_LiveFeedItem item) {
+    final sent = item.status == '已发送';
+    final filtered = item.status == '已过滤';
+    final failed = item.status == '发送失败' || item.status == '已丢弃';
+    final statusColor = sent
+        ? const Color(0xFF15803D)
+        : filtered
+        ? const Color(0xFFB45309)
+        : failed
+        ? kDanger
+        : kMuted;
+    return Container(
+      key: Key('live-feed-${item.id}'),
+      margin: const EdgeInsets.only(bottom: 7),
+      padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: kBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: kAccentSoft,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Text(
+                  item.kind.label,
+                  style: const TextStyle(
+                    color: kAccent,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  item.userName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: kInk,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                '${_two(item.time.hour)}:${_two(item.time.minute)}:${_two(item.time.second)}',
+                style: const TextStyle(color: kMuted, fontSize: 10.5),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            filtered ? item.rawText : item.message,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: kInk, fontSize: 12.5, height: 1.4),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            item.reason == null
+                ? item.status
+                : '${item.status} · ${item.reason}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: statusColor, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _liveDropdown({
+    required Key key,
+    required String label,
+    required int value,
+    required Map<int, String> options,
+    required void Function(int?) onChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            color: kMuted,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: kBorder),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<int>(
+              key: key,
+              value: value,
+              isExpanded: true,
+              isDense: true,
+              style: const TextStyle(
+                color: kInk,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+              items: [
+                for (final entry in options.entries)
+                  DropdownMenuItem<int>(
+                    value: entry.key,
+                    child: Text(entry.value),
+                  ),
+              ],
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLiveSettingsPanel() {
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '直播设置',
+            style: TextStyle(
+              color: kInk,
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '哔哩哔哩公开直播间 · 匿名只读。接口为非官方公共接口，若平台调整可能暂时失效，届时会显示错误并自动重试。',
+            style: TextStyle(color: kMuted, fontSize: 12.5, height: 1.5),
+          ),
+          const SizedBox(height: 16),
+          const _FieldLabel('直播间号'),
+          const SizedBox(height: 4),
+          TextFormField(
+            key: const Key('live-room-id-field'),
+            initialValue: _bilibiliRoomId,
+            enabled: !_liveActive,
+            keyboardType: TextInputType.text,
+            style: const TextStyle(color: kInk, fontSize: 13.5),
+            decoration: _inputDecoration(hintText: '例如 21452505，也支持粘贴直播间链接'),
+            onChanged: (value) {
+              _bilibiliRoomId = value.trim();
+              _saveSettings();
+            },
+          ),
+          const SizedBox(height: 18),
+          const _FieldLabel('发送哪些事件'),
+          _VrHudSwitchTile(
+            key: const Key('live-show-danmaku-toggle'),
+            title: '弹幕',
+            subtitle: '普通聊天弹幕；包含关键词屏蔽、冷却和去重',
+            value: _liveShowDanmaku,
+            onChanged: (value) => _setLiveOption('danmaku', value),
+          ),
+          _VrHudSwitchTile(
+            key: const Key('live-show-gift-toggle'),
+            title: '礼物',
+            subtitle: '礼物名称和数量，可自定义播报模板',
+            value: _liveShowGift,
+            onChanged: (value) => _setLiveOption('gift', value),
+          ),
+          _VrHudSwitchTile(
+            key: const Key('live-show-guard-toggle'),
+            title: '舰长 / 提督 / 总督',
+            subtitle: '上舰播报',
+            value: _liveShowGuard,
+            onChanged: (value) => _setLiveOption('guard', value),
+          ),
+          _VrHudSwitchTile(
+            key: const Key('live-show-superchat-toggle'),
+            title: '醒目留言',
+            subtitle: '展示留言内容，支持翻译',
+            value: _liveShowSuperChat,
+            onChanged: (value) => _setLiveOption('superChat', value),
+          ),
+          _VrHudSwitchTile(
+            key: const Key('live-show-enter-toggle'),
+            title: '进场欢迎',
+            subtitle: '有人进入直播间时播报；人多时建议关闭或调大冷却',
+            value: _liveShowEnter,
+            onChanged: (value) => _setLiveOption('enter', value),
+          ),
+          _VrHudSwitchTile(
+            key: const Key('live-show-follow-toggle'),
+            title: '关注播报',
+            subtitle: '感谢观众关注主播',
+            value: _liveShowFollow,
+            onChanged: (value) => _setLiveOption('follow', value),
+          ),
+          _VrHudSwitchTile(
+            key: const Key('live-show-share-toggle'),
+            title: '分享播报',
+            subtitle: '观众分享直播间',
+            value: _liveShowShare,
+            onChanged: (value) => _setLiveOption('share', value),
+          ),
+          const SizedBox(height: 14),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 14),
+          const _FieldLabel('过滤与冷却'),
+          const SizedBox(height: 4),
+          TextFormField(
+            key: const Key('live-block-words-field'),
+            initialValue: _liveBlockWords,
+            maxLines: 2,
+            style: const TextStyle(color: kInk, fontSize: 13),
+            decoration: _inputDecoration(hintText: '屏蔽关键词：用逗号或换行分隔，例如：广告, 加群'),
+            onChanged: (value) {
+              _liveBlockWords = value;
+              _saveSettings();
+            },
+          ),
+          const SizedBox(height: 8),
+          TextFormField(
+            key: const Key('live-regex-field'),
+            initialValue: _liveRegexFilter,
+            style: const TextStyle(color: kInk, fontSize: 13),
+            decoration: _inputDecoration(hintText: '可选正则表达式，例如：^https?://'),
+            onChanged: (value) {
+              _liveRegexFilter = value.trim();
+              _saveSettings();
+            },
+          ),
+          const SizedBox(height: 12),
+          _liveDropdown(
+            key: const Key('live-max-length-dropdown'),
+            label: '原文字数上限',
+            value: _liveMaxTextLength,
+            options: const {40: '40 字', 80: '80 字', 120: '120 字', 200: '200 字'},
+            onChanged: (value) => _setLiveInt('maxLength', value),
+          ),
+          const SizedBox(height: 10),
+          _liveDropdown(
+            key: const Key('live-user-cooldown-dropdown'),
+            label: '同一用户冷却',
+            value: _liveUserCooldownSeconds,
+            options: const {
+              0: '不限制',
+              3: '3 秒',
+              5: '5 秒',
+              10: '10 秒',
+              30: '30 秒',
+              60: '60 秒',
+            },
+            onChanged: (value) => _setLiveInt('userCooldown', value),
+          ),
+          const SizedBox(height: 10),
+          _liveDropdown(
+            key: const Key('live-global-cooldown-dropdown'),
+            label: '全局发送间隔（防刷屏）',
+            value: _liveGlobalCooldownSeconds,
+            options: const {1: '1 秒', 2: '2 秒', 3: '3 秒', 5: '5 秒', 10: '10 秒'},
+            onChanged: (value) => _setLiveInt('globalCooldown', value),
+          ),
+          const SizedBox(height: 10),
+          _liveDropdown(
+            key: const Key('live-duplicate-dropdown'),
+            label: '重复弹幕去重窗口',
+            value: _liveDuplicateWindowSeconds,
+            options: const {
+              0: '不启用',
+              10: '10 秒',
+              30: '30 秒',
+              60: '60 秒',
+              120: '120 秒',
+            },
+            onChanged: (value) => _setLiveInt('duplicateWindow', value),
+          ),
+          const SizedBox(height: 18),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 14),
+          const _FieldLabel('播报模板'),
+          const SizedBox(height: 4),
+          const Text(
+            '可用变量：{user} {text} {original} {gift} {count} {price} {action} {kind}。文本会自动压成单行，超过 144 字符 / 9 行自动截断。',
+            style: TextStyle(color: kMuted, fontSize: 11.5, height: 1.45),
+          ),
+          const SizedBox(height: 8),
+          _liveTemplateField(
+            'live-danmaku-template',
+            '弹幕',
+            _liveDanmakuTemplate,
+            (value) {
+              _liveDanmakuTemplate = value;
+              _saveSettings();
+            },
+          ),
+          const SizedBox(height: 8),
+          _liveTemplateField(
+            'live-gift-template',
+            '礼物 / 舰长',
+            _liveGiftTemplate,
+            (value) {
+              _liveGiftTemplate = value;
+              _saveSettings();
+            },
+          ),
+          const SizedBox(height: 8),
+          _liveTemplateField(
+            'live-superchat-template',
+            '醒目留言',
+            _liveSuperChatTemplate,
+            (value) {
+              _liveSuperChatTemplate = value;
+              _saveSettings();
+            },
+          ),
+          const SizedBox(height: 8),
+          _liveTemplateField(
+            'live-welcome-template',
+            '进场 / 关注 / 分享',
+            _liveWelcomeTemplate,
+            (value) {
+              _liveWelcomeTemplate = value;
+              _saveSettings();
+            },
+          ),
+          const SizedBox(height: 14),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 14),
+          _VrHudSwitchTile(
+            key: const Key('live-translate-toggle'),
+            title: '翻译弹幕与醒目留言',
+            subtitle: '复用“翻译”页的翻译 API 和目标语言；只翻译含中文的文本，失败时回退原文',
+            value: _liveTranslate,
+            onChanged: (value) => _setLiveOption('translate', value),
+          ),
+          _VrHudSwitchTile(
+            key: const Key('live-pause-others-toggle'),
+            title: '连接时暂停其他定时播报',
+            subtitle: '避免与报时 / 硬件 / 网络 / 位置同时占用聊天框；断开后不会自动恢复',
+            value: _livePauseOtherTasks,
+            onChanged: (value) => _setLiveOption('pause', value),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _liveTemplateField(
+    String keyValue,
+    String label,
+    String initialValue,
+    void Function(String) onChanged,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            color: kMuted,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 3),
+        TextFormField(
+          key: Key(keyValue),
+          initialValue: initialValue,
+          style: const TextStyle(color: kInk, fontSize: 12.5),
+          decoration: _inputDecoration(),
+          onChanged: onChanged,
+        ),
+      ],
+    );
+  }
+
   Widget _buildVrHudPreviewPanel() {
     final values = <String, String>{};
     for (final line in _buildVrHudState().split('\n')) {
@@ -4280,6 +5399,36 @@ class _ClockHomePageState extends State<ClockHomePage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          TextButton.icon(
+            key: const Key('vr-hud-back-to-settings'),
+            onPressed: () => _setMode(_FeatureMode.settings),
+            icon: const Icon(Icons.arrow_back_rounded, size: 16),
+            label: const Text('返回设置'),
+            style: TextButton.styleFrom(
+              foregroundColor: kAccent,
+              padding: EdgeInsets.zero,
+              textStyle: _buttonTextStyle(fontSize: 12.5),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(11),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFF7E8),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFF3D9A4)),
+            ),
+            child: const Text(
+              '实验性功能：SteamVR HUD 尚未在真实头显中完成实机验证，因此暂不作为正式功能。欢迎测试并反馈显示位置、清晰度或 Overlay 兼容性问题。',
+              style: TextStyle(
+                color: Color(0xFF92400E),
+                fontSize: 11.8,
+                height: 1.45,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           Row(
             children: [
               const Expanded(
@@ -5520,6 +6669,65 @@ class _ClockHomePageState extends State<ClockHomePage> {
           const Divider(height: 1, color: kBorder),
           const SizedBox(height: 14),
           const Text(
+            '实验性功能',
+            style: TextStyle(
+              color: kInk,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 7),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFBF3),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFF3D9A4)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'VR HUD · SteamVR 头显浮窗',
+                  style: TextStyle(
+                    color: kInk,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                const Text(
+                  '尚未在真实 SteamVR 头显中完成实机验证，暂不作为正式功能。可以在没有 SteamVR 时查看页面预览；具备 SteamVR 和头显的用户可帮助测试。',
+                  style: TextStyle(
+                    color: Color(0xFF92400E),
+                    fontSize: 11.8,
+                    height: 1.45,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton(
+                  key: const Key('settings-open-vr-hud'),
+                  onPressed: () => _setMode(_FeatureMode.vrHud),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF92400E),
+                    minimumSize: const Size(0, 40),
+                    side: const BorderSide(color: Color(0xFFE4C58B)),
+                    backgroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    textStyle: _buttonTextStyle(fontSize: 12.5),
+                  ),
+                  child: const Text('打开实验性功能'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 14),
+          const Text(
             '软件信息、作者、项目链接和开源许可可以在侧边栏底部的“关于”页查看。',
             style: TextStyle(color: kMuted, fontSize: 12, height: 1.5),
           ),
@@ -6376,6 +7584,36 @@ class _ClockHomePageState extends State<ClockHomePage> {
       ),
     );
   }
+}
+
+class _LiveOutgoing {
+  const _LiveOutgoing(this.feedId, this.text);
+  final int feedId;
+  final String text;
+}
+
+class _LiveFeedItem {
+  _LiveFeedItem({
+    required this.id,
+    required this.time,
+    required this.kind,
+    required this.userName,
+    required this.rawText,
+    required this.message,
+    required this.status,
+    this.reason,
+    this.truncated = false,
+  });
+
+  final int id;
+  final DateTime time;
+  final LiveEventKind kind;
+  final String userName;
+  final String rawText;
+  final String message;
+  String status;
+  String? reason;
+  final bool truncated;
 }
 
 class _VrHudSwitchTile extends StatelessWidget {

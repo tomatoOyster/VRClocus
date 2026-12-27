@@ -4,6 +4,12 @@ import 'dart:io';
 import 'package:vrc_clock/vrc_clock.dart';
 
 import 'network_sampler.dart' show isValidIPv4Target;
+import 'live_bridge.dart'
+    show
+        kDefaultLiveDanmakuTemplate,
+        kDefaultLiveGiftTemplate,
+        kDefaultLiveSuperChatTemplate,
+        kDefaultLiveWelcomeTemplate;
 import 'translation_history.dart';
 import 'translation_service.dart'
     show translationProviderFromId, translationTargetFromId;
@@ -62,6 +68,26 @@ class AppSettings {
     this.vrHudShowNetwork = true,
     this.vrHudShowTranslation = true,
     this.vrHudPosition = 'bottom-right',
+    this.bilibiliRoomId = '',
+    this.liveShowDanmaku = true,
+    this.liveShowGift = true,
+    this.liveShowGuard = true,
+    this.liveShowSuperChat = true,
+    this.liveShowEnter = true,
+    this.liveShowFollow = false,
+    this.liveShowShare = false,
+    this.liveBlockWords = '',
+    this.liveRegexFilter = '',
+    this.liveMaxTextLength = 80,
+    this.liveUserCooldownSeconds = 10,
+    this.liveGlobalCooldownSeconds = 2,
+    this.liveDuplicateWindowSeconds = 30,
+    this.liveTranslate = false,
+    this.livePauseOtherTasks = true,
+    this.liveDanmakuTemplate = kDefaultLiveDanmakuTemplate,
+    this.liveGiftTemplate = kDefaultLiveGiftTemplate,
+    this.liveSuperChatTemplate = kDefaultLiveSuperChatTemplate,
+    this.liveWelcomeTemplate = kDefaultLiveWelcomeTemplate,
     this.translationProvider = 'google',
     this.translationTarget = 'english',
     this.translationBaiduAppId = '',
@@ -136,6 +162,26 @@ class AppSettings {
   final bool vrHudShowNetwork;
   final bool vrHudShowTranslation;
   final String vrHudPosition;
+  final String bilibiliRoomId;
+  final bool liveShowDanmaku;
+  final bool liveShowGift;
+  final bool liveShowGuard;
+  final bool liveShowSuperChat;
+  final bool liveShowEnter;
+  final bool liveShowFollow;
+  final bool liveShowShare;
+  final String liveBlockWords;
+  final String liveRegexFilter;
+  final int liveMaxTextLength;
+  final int liveUserCooldownSeconds;
+  final int liveGlobalCooldownSeconds;
+  final int liveDuplicateWindowSeconds;
+  final bool liveTranslate;
+  final bool livePauseOtherTasks;
+  final String liveDanmakuTemplate;
+  final String liveGiftTemplate;
+  final String liveSuperChatTemplate;
+  final String liveWelcomeTemplate;
   final String translationProvider;
   final String translationTarget;
   final String translationBaiduAppId;
@@ -183,6 +229,7 @@ class AppSettings {
         'network',
         'translation',
         'location',
+        'live',
         'vr-hud',
         'settings',
         'about',
@@ -353,6 +400,61 @@ class AppSettings {
         'top-left',
         'bottom-center',
       }, defaults.vrHudPosition),
+      bilibiliRoomId: _text(json['bilibiliRoomId'], defaults.bilibiliRoomId),
+      liveShowDanmaku: _bool(json['liveShowDanmaku'], defaults.liveShowDanmaku),
+      liveShowGift: _bool(json['liveShowGift'], defaults.liveShowGift),
+      liveShowGuard: _bool(json['liveShowGuard'], defaults.liveShowGuard),
+      liveShowSuperChat: _bool(
+        json['liveShowSuperChat'],
+        defaults.liveShowSuperChat,
+      ),
+      liveShowEnter: _bool(json['liveShowEnter'], defaults.liveShowEnter),
+      liveShowFollow: _bool(json['liveShowFollow'], defaults.liveShowFollow),
+      liveShowShare: _bool(json['liveShowShare'], defaults.liveShowShare),
+      liveBlockWords: _text(json['liveBlockWords'], defaults.liveBlockWords),
+      liveRegexFilter: _text(json['liveRegexFilter'], defaults.liveRegexFilter),
+      liveMaxTextLength: _intIn(json['liveMaxTextLength'], const <int>{
+        40,
+        80,
+        120,
+        200,
+      }, defaults.liveMaxTextLength),
+      liveUserCooldownSeconds: _intIn(
+        json['liveUserCooldownSeconds'],
+        const <int>{0, 3, 5, 10, 30, 60},
+        defaults.liveUserCooldownSeconds,
+      ),
+      liveGlobalCooldownSeconds: _intIn(
+        json['liveGlobalCooldownSeconds'],
+        const <int>{1, 2, 3, 5, 10},
+        defaults.liveGlobalCooldownSeconds,
+      ),
+      liveDuplicateWindowSeconds: _intIn(
+        json['liveDuplicateWindowSeconds'],
+        const <int>{0, 10, 30, 60, 120},
+        defaults.liveDuplicateWindowSeconds,
+      ),
+      liveTranslate: _bool(json['liveTranslate'], defaults.liveTranslate),
+      livePauseOtherTasks: _bool(
+        json['livePauseOtherTasks'],
+        defaults.livePauseOtherTasks,
+      ),
+      liveDanmakuTemplate: _nonEmptyText(
+        json['liveDanmakuTemplate'],
+        defaults.liveDanmakuTemplate,
+      ),
+      liveGiftTemplate: _nonEmptyText(
+        json['liveGiftTemplate'],
+        defaults.liveGiftTemplate,
+      ),
+      liveSuperChatTemplate: _nonEmptyText(
+        json['liveSuperChatTemplate'],
+        defaults.liveSuperChatTemplate,
+      ),
+      liveWelcomeTemplate: _nonEmptyText(
+        json['liveWelcomeTemplate'],
+        defaults.liveWelcomeTemplate,
+      ),
       translationProvider: translationProviderFromId(
         json['translationProvider'] is String
             ? json['translationProvider'] as String
@@ -485,6 +587,26 @@ class AppSettings {
       'vrHudShowNetwork': vrHudShowNetwork,
       'vrHudShowTranslation': vrHudShowTranslation,
       'vrHudPosition': vrHudPosition,
+      'bilibiliRoomId': bilibiliRoomId,
+      'liveShowDanmaku': liveShowDanmaku,
+      'liveShowGift': liveShowGift,
+      'liveShowGuard': liveShowGuard,
+      'liveShowSuperChat': liveShowSuperChat,
+      'liveShowEnter': liveShowEnter,
+      'liveShowFollow': liveShowFollow,
+      'liveShowShare': liveShowShare,
+      'liveBlockWords': liveBlockWords,
+      'liveRegexFilter': liveRegexFilter,
+      'liveMaxTextLength': liveMaxTextLength,
+      'liveUserCooldownSeconds': liveUserCooldownSeconds,
+      'liveGlobalCooldownSeconds': liveGlobalCooldownSeconds,
+      'liveDuplicateWindowSeconds': liveDuplicateWindowSeconds,
+      'liveTranslate': liveTranslate,
+      'livePauseOtherTasks': livePauseOtherTasks,
+      'liveDanmakuTemplate': liveDanmakuTemplate,
+      'liveGiftTemplate': liveGiftTemplate,
+      'liveSuperChatTemplate': liveSuperChatTemplate,
+      'liveWelcomeTemplate': liveWelcomeTemplate,
       'translationProvider': translationProvider,
       'translationTarget': translationTarget,
       'translationBaiduAppId': translationBaiduAppId,
@@ -578,6 +700,11 @@ String _oneOf(Object? value, Set<String> allowed, String fallback) {
 
 bool _bool(Object? value, bool fallback) {
   return value is bool ? value : fallback;
+}
+
+int _intIn(Object? value, Set<int> allowed, int fallback) {
+  final parsed = value is int ? value : int.tryParse('$value');
+  return parsed != null && allowed.contains(parsed) ? parsed : fallback;
 }
 
 String _interval(Object? value, String fallback) {

@@ -2037,7 +2037,14 @@ void main() {
   ) async {
     final store = _MemorySettingsStore();
     await _pumpApp(tester, _buildRunner(), settingsStore: store);
-    await tester.tap(find.byKey(const Key('nav-vr-hud')));
+    expect(find.byKey(const Key('nav-vr-hud')), findsNothing);
+    expect(find.byKey(const Key('nav-live')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('nav-settings')));
+    await tester.pump();
+    final openExperimental = find.byKey(const Key('settings-open-vr-hud'));
+    await tester.ensureVisible(openExperimental);
+    await tester.pump();
+    await tester.tap(openExperimental);
     await tester.pump();
     expect(find.text('VR HUD 预览'), findsOneWidget);
     expect(find.byKey(const Key('vr-hud-preview')), findsOneWidget);
@@ -2059,6 +2066,50 @@ void main() {
     await tester.pump();
     expect(store.value!.vrHudPosition, 'top-left');
 
+    await tester.tap(find.byKey(const Key('vr-hud-back-to-settings')));
+    await tester.pump();
+    expect(find.text('实验性功能'), findsOneWidget);
+    await _unmount(tester);
+  });
+
+  testWidgets('Live page configures Bilibili bridge and validates room id', (
+    tester,
+  ) async {
+    final store = _MemorySettingsStore();
+    await _pumpApp(tester, _buildRunner(), settingsStore: store);
+    await tester.tap(find.byKey(const Key('nav-live')));
+    await tester.pump();
+    expect(find.text('直播弹幕桥'), findsOneWidget);
+    expect(find.byKey(const Key('live-empty-feed')), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('live-room-id-field')),
+      'https://live.bilibili.com/5440?x=1',
+    );
+    await tester.pump();
+    expect(store.value!.bilibiliRoomId, 'https://live.bilibili.com/5440?x=1');
+    await tester.tap(find.byKey(const Key('live-show-danmaku-toggle')));
+    await tester.pump();
+    expect(store.value!.liveShowDanmaku, isFalse);
+
+    final template = find.byKey(const Key('live-danmaku-template'));
+    await tester.ensureVisible(template);
+    await tester.pump();
+    await tester.enterText(template, '弹幕 {user}：{text}');
+    await tester.pump();
+    expect(store.value!.liveDanmakuTemplate, '弹幕 {user}：{text}');
+
+    await tester.ensureVisible(find.byKey(const Key('live-room-id-field')));
+    await tester.enterText(find.byKey(const Key('live-room-id-field')), 'abc');
+    final connect = find.byKey(const Key('live-connect-button'));
+    await tester.ensureVisible(connect);
+    await tester.pump();
+    await tester.tap(connect);
+    await tester.pump();
+    expect(
+      tester.widget<Text>(find.byKey(const Key('live-status-message'))).data,
+      contains('请输入正确的哔哩哔哩直播间号'),
+    );
     await _unmount(tester);
   });
 }
