@@ -282,6 +282,54 @@ void main() {
       expect(systemPrompt, contains('俄语'));
     });
 
+    test(
+      'uses a custom system prompt and replaces the target placeholder',
+      () async {
+        Map<String, dynamic>? requestData;
+        final service = TranslationService(
+          httpRequest: (method, uri, {headers, body}) async {
+            requestData = jsonDecode(body!) as Map<String, dynamic>;
+            return (
+              statusCode: 200,
+              body: jsonEncode(<String, Object>{
+                'choices': <Object>[
+                  <String, Object>{
+                    'message': <String, String>{'content': 'こんにちは'},
+                  },
+                ],
+              }),
+            );
+          },
+        );
+        final result = await service.translate(
+          text: '你好',
+          config: const TranslationConfig(
+            provider: TranslationProvider.deepseek,
+            target: TranslationTarget.japanese,
+            apiKey: 'key',
+            model: 'deepseek-chat',
+            systemPrompt: '自定义指令：翻译成{target}，只输出译文。',
+          ),
+        );
+        expect(result, 'こんにちは');
+        expect(
+          (requestData!['messages'] as List).first['content'],
+          '自定义指令：翻译成日语，只输出译文。',
+        );
+        expect(
+          TranslationService.buildSystemPrompt(TranslationTarget.english, ''),
+          TranslationService.systemPromptFor(TranslationTarget.english),
+        );
+        expect(
+          TranslationService.buildSystemPrompt(
+            TranslationTarget.english,
+            'Keep it short.',
+          ),
+          'Keep it short.',
+        );
+      },
+    );
+
     test('requires an API key and valid URL', () async {
       final service = TranslationService(
         httpRequest: (method, uri, {headers, body}) async {

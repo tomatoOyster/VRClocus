@@ -73,6 +73,7 @@ class AppSettings {
     this.translationOtherKey = '',
     this.translationOtherUrl = '',
     this.translationOtherModel = '',
+    this.translationSystemPrompt = '',
     this.translationHistory = const <TranslationHistoryEntry>[],
     this.host = '127.0.0.1',
     this.port = '9000',
@@ -141,6 +142,7 @@ class AppSettings {
   final String translationOtherKey;
   final String translationOtherUrl;
   final String translationOtherModel;
+  final String translationSystemPrompt;
   final List<TranslationHistoryEntry> translationHistory;
   final String host;
   final String port;
@@ -388,6 +390,10 @@ class AppSettings {
         json['translationOtherModel'],
         defaults.translationOtherModel,
       ),
+      translationSystemPrompt: _text(
+        json['translationSystemPrompt'],
+        defaults.translationSystemPrompt,
+      ),
       translationHistory: translationHistoryFromJson(
         json['translationHistory'],
       ),
@@ -461,6 +467,7 @@ class AppSettings {
       'translationOtherKey': translationOtherKey,
       'translationOtherUrl': translationOtherUrl,
       'translationOtherModel': translationOtherModel,
+      'translationSystemPrompt': translationSystemPrompt,
       'translationHistory': translationHistory
           .map((entry) => entry.toJson())
           .toList(growable: false),

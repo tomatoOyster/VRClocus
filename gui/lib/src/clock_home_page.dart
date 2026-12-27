@@ -136,6 +136,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
   _translationUrlControllers;
   late final Map<TranslationProvider, TextEditingController>
   _translationModelControllers;
+  late final TextEditingController _translationSystemPromptController;
   late final TextEditingController _hostController;
   late final TextEditingController _portController;
   Timer? _previewTimer;
@@ -378,6 +379,9 @@ class _ClockHomePageState extends State<ClockHomePage> {
         stored.translationOtherModel,
       ),
     };
+    _translationSystemPromptController = TextEditingController(
+      text: stored.translationSystemPrompt,
+    )..addListener(_onTranslationSystemPromptChanged);
     _hostController = TextEditingController(text: stored.host)
       ..addListener(_onOscChanged);
     _portController = TextEditingController(text: stored.port)
@@ -439,6 +443,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
     for (final controller in _translationModelControllers.values) {
       controller.dispose();
     }
+    _translationSystemPromptController.dispose();
     _hostController.dispose();
     _portController.dispose();
     if (_ownsRunner) {
@@ -1263,6 +1268,20 @@ class _ClockHomePageState extends State<ClockHomePage> {
     _saveSettings();
   }
 
+  void _onTranslationSystemPromptChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+    _saveSettings();
+  }
+
+  void _resetTranslationSystemPrompt() {
+    if (_translationSystemPromptController.text.isEmpty) {
+      return;
+    }
+    _translationSystemPromptController.clear();
+  }
+
   TranslationConfig _translationConfigFor(TranslationTarget target) {
     final provider = _translationProvider;
     return TranslationConfig(
@@ -1275,6 +1294,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
           _translationUrlControllers[provider]?.text ?? provider.defaultApiUrl,
       model:
           _translationModelControllers[provider]?.text ?? provider.defaultModel,
+      systemPrompt: _translationSystemPromptController.text.trim(),
     );
   }
 
@@ -1805,6 +1825,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
         initialTarget: _translationTarget,
         providerLabel: _translationProvider.label,
         initialText: initialText,
+        copyText: widget.copyToClipboard,
         translate: _translateWithHistory,
         send: _sendTranslatedMessage,
         onTargetChanged: _selectTranslationTarget,
@@ -1919,6 +1940,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
           _translationUrlControllers[TranslationProvider.other]!.text.trim(),
       translationOtherModel:
           _translationModelControllers[TranslationProvider.other]!.text.trim(),
+      translationSystemPrompt: _translationSystemPromptController.text.trim(),
       translationHistory: _translationHistory,
       host: _hostController.text.trim(),
       port: _portController.text.trim(),
@@ -5546,6 +5568,47 @@ class _ClockHomePageState extends State<ClockHomePage> {
           const Text(
             '翻译结果发送到与其他页面相同的 VRChat OSC 目标。',
             style: TextStyle(color: kMuted, fontSize: 11.5),
+          ),
+          const SizedBox(height: 18),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              const Expanded(child: _FieldLabel('AI 系统提示词')),
+              TextButton(
+                key: const Key('translation-reset-system-prompt'),
+                onPressed:
+                    _translationSystemPromptController.text.trim().isEmpty
+                    ? null
+                    : _resetTranslationSystemPrompt,
+                style: TextButton.styleFrom(
+                  foregroundColor: kAccent,
+                  textStyle: _buttonTextStyle(fontSize: 12.5),
+                ),
+                child: const Text('恢复默认'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          TextField(
+            key: const Key('translation-system-prompt-field'),
+            controller: _translationSystemPromptController,
+            minLines: 4,
+            maxLines: 8,
+            maxLength: 4000,
+            style: const TextStyle(color: kInk, fontSize: 13, height: 1.45),
+            decoration: _inputDecoration(hintText: '留空使用默认提示词；也可以输入自定义翻译指令。'),
+          ),
+          const SizedBox(height: 2),
+          const Text(
+            '仅对 AI 翻译（OpenAI / DeepSeek / MiniMax / 其他AI）生效。留空使用默认提示词；支持 {target} 占位符，翻译时会自动替换为当前目标语言。',
+            style: TextStyle(color: kMuted, fontSize: 11.5, height: 1.4),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '默认提示词（${_translationTarget.label}）：'
+            '${TranslationService.systemPromptFor(_translationTarget)}',
+            style: const TextStyle(color: kMuted, fontSize: 11.5, height: 1.45),
           ),
         ],
       ),

@@ -1907,4 +1907,127 @@ void main() {
       await _unmount(tester);
     },
   );
+
+  testWidgets(
+    'custom translation system prompt persists, applies, and resets',
+    (tester) async {
+      final store = _MemorySettingsStore();
+      final service = _FakeTranslationService();
+      final runner = _buildRunner();
+      await _pumpApp(
+        tester,
+        runner,
+        translationService: service,
+        settingsStore: store,
+      );
+      await tester.tap(find.byKey(const Key('nav-translate')));
+      await tester.pump();
+      final promptField = find.byKey(
+        const Key('translation-system-prompt-field'),
+      );
+      await tester.ensureVisible(promptField);
+      await tester.pump();
+      await tester.enterText(promptField, '自定义指令：翻译成{target}，只输出译文。');
+      await tester.pump();
+      expect(store.value!.translationSystemPrompt, '自定义指令：翻译成{target}，只输出译文。');
+
+      final openDialog = find.byKey(
+        const Key('open-translation-dialog-button'),
+      );
+      await tester.ensureVisible(openDialog);
+      await tester.pump();
+      await tester.tap(openDialog);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('translation-input-field')),
+        '你好',
+      );
+      await tester.tap(find.byKey(const Key('translate-only-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(service.lastConfig?.systemPrompt, '自定义指令：翻译成{target}，只输出译文。');
+      await tester.tap(find.byKey(const Key('translate-close-button')));
+      await tester.pumpAndSettle();
+
+      final resetButton = find.byKey(
+        const Key('translation-reset-system-prompt'),
+      );
+      await tester.ensureVisible(resetButton);
+      await tester.pump();
+      await tester.tap(resetButton);
+      await tester.pump();
+      expect(store.value!.translationSystemPrompt, isEmpty);
+      expect(tester.widget<TextField>(promptField).controller!.text, isEmpty);
+      await _unmount(tester);
+    },
+  );
+
+  testWidgets('translation dialog supports input count, copy, and clear', (
+    tester,
+  ) async {
+    final store = _MemorySettingsStore();
+    final copied = <String>[];
+    final service = _FakeTranslationService(
+      handler: (text, target) async => 'Hello world',
+    );
+    final runner = _buildRunner();
+    await _pumpApp(
+      tester,
+      runner,
+      translationService: service,
+      settingsStore: store,
+      copyToClipboard: (text) async {
+        copied.add(text);
+      },
+    );
+    await tester.tap(find.byKey(const Key('nav-translate')));
+    await tester.pump();
+    final openDialog = find.byKey(const Key('open-translation-dialog-button'));
+    await tester.ensureVisible(openDialog);
+    await tester.pump();
+    await tester.tap(openDialog);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('translation-clear-input-button')),
+      findsOneWidget,
+    );
+    await tester.enterText(
+      find.byKey(const Key('translation-input-field')),
+      '你好',
+    );
+    await tester.pump();
+    expect(find.text('2/1000 字'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('translate-only-button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(find.text('Hello world'), findsOneWidget);
+    final copyButton = find.byKey(const Key('translation-copy-result-button'));
+    await tester.tap(copyButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(copied, <String>['Hello world']);
+    expect(find.text('已复制翻译结果。'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('translation-clear-input-button')));
+    await tester.pump();
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('translation-input-field')))
+          .controller!
+          .text,
+      isEmpty,
+    );
+    expect(
+      tester
+          .widget<SelectableText>(
+            find.byKey(const Key('translation-result-preview')),
+          )
+          .data,
+      '—',
+    );
+    expect(find.text('尚未翻译'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('translate-close-button')));
+    await tester.pumpAndSettle();
+    await _unmount(tester);
+  });
 }

@@ -96,6 +96,7 @@ class TranslationConfig {
     this.apiKey = '',
     this.apiUrl = '',
     this.model = '',
+    this.systemPrompt = '',
   });
 
   final TranslationProvider provider;
@@ -105,6 +106,7 @@ class TranslationConfig {
   final String apiKey;
   final String apiUrl;
   final String model;
+  final String systemPrompt;
 }
 
 class TranslationException implements Exception {
@@ -132,10 +134,21 @@ class TranslationService {
 
   /// The system prompt is used only by AI providers. It asks the model to
   /// return the translated text alone, without explanations or extra text.
+  static const String systemPromptTemplate =
+      '你是一名专业翻译。请把用户提供的中文翻译成{target}。'
+      '只输出翻译后的文本，不要输出解释、注释、原文、引号、前缀或任何额外内容。'
+      '保留原文的换行和标点。即使输入不完全是中文，也只输出翻译结果。';
+
   static String systemPromptFor(TranslationTarget target) {
-    return '你是一名专业翻译。请把用户提供的中文翻译成${target.languageName}。'
-        '只输出翻译后的文本，不要输出解释、注释、原文、引号、前缀或任何额外内容。'
-        '保留原文的换行和标点。即使输入不完全是中文，也只输出翻译结果。';
+    return systemPromptTemplate.replaceAll('{target}', target.languageName);
+  }
+
+  static String buildSystemPrompt(TranslationTarget target, String custom) {
+    final trimmed = custom.trim();
+    if (trimmed.isEmpty) {
+      return systemPromptFor(target);
+    }
+    return trimmed.replaceAll('{target}', target.languageName);
   }
 
   Future<String> translate({
@@ -342,7 +355,7 @@ class TranslationService {
       'messages': <Map<String, String>>[
         <String, String>{
           'role': 'system',
-          'content': systemPromptFor(config.target),
+          'content': buildSystemPrompt(config.target, config.systemPrompt),
         },
         <String, String>{'role': 'user', 'content': text},
       ],

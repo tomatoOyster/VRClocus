@@ -71,6 +71,7 @@ AppSettings _customSettings() {
     translationOtherKey: 'other-key',
     translationOtherUrl: 'https://example.test/other',
     translationOtherModel: 'other-model',
+    translationSystemPrompt: '自定义翻译提示词',
     translationHistory: <TranslationHistoryEntry>[
       TranslationHistoryEntry(
         id: 'history-1',
@@ -125,6 +126,7 @@ void main() {
     expect(settings.translationOtherKey, isEmpty);
     expect(settings.translationOtherUrl, isEmpty);
     expect(settings.translationOtherModel, isEmpty);
+    expect(settings.translationSystemPrompt, isEmpty);
     expect(settings.mode, 'clock');
     expect(settings.hardwareIntervalValue, '2');
     expect(settings.port, '9000');
@@ -218,6 +220,7 @@ void main() {
     expect(entry.providerLabel, 'Google 翻译');
     expect(entry.favorite, isTrue);
     expect(entry.createdAt.toUtc(), DateTime.utc(2026, 12, 27, 8, 30));
+    expect(settings.translationSystemPrompt, '自定义翻译提示词');
     expect(
       AppSettings.fromJson(<String, dynamic>{'mode': 'settings'}).mode,
       'settings',

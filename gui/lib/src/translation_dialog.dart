@@ -1,4 +1,5 @@
-import 'package:flutter/services.dart' show LengthLimitingTextInputFormatter;
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, LengthLimitingTextInputFormatter;
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
@@ -12,6 +13,7 @@ class TranslationDialog extends StatefulWidget {
     required this.translate,
     required this.send,
     this.initialText = '',
+    this.copyText,
     this.onTargetChanged,
     this.onOpenSettings,
   });
@@ -22,6 +24,7 @@ class TranslationDialog extends StatefulWidget {
   translate;
   final Future<void> Function(String translated) send;
   final String initialText;
+  final Future<void> Function(String text)? copyText;
   final ValueChanged<TranslationTarget>? onTargetChanged;
   final VoidCallback? onOpenSettings;
 
@@ -33,6 +36,7 @@ class _TranslationDialogState extends State<TranslationDialog> {
   late final TextEditingController _inputController;
   late TranslationTarget _target;
   bool _busy = false;
+  bool? _busySendAfter;
   String? _result;
   String? _resultForText;
   TranslationTarget? _resultForTarget;
@@ -89,6 +93,7 @@ class _TranslationDialogState extends State<TranslationDialog> {
     final requestedTarget = _target;
     setState(() {
       _busy = true;
+      _busySendAfter = sendAfter;
       _error = null;
       _status = null;
     });
@@ -137,7 +142,51 @@ class _TranslationDialogState extends State<TranslationDialog> {
       }
     } finally {
       if (mounted) {
-        setState(() => _busy = false);
+        setState(() {
+          _busy = false;
+          _busySendAfter = null;
+        });
+      }
+    }
+  }
+
+  void _clearInput() {
+    if (_busy) {
+      return;
+    }
+    _inputController.clear();
+    setState(() {
+      _result = null;
+      _resultForText = null;
+      _resultForTarget = null;
+      _error = null;
+      _status = null;
+    });
+  }
+
+  Future<void> _copyResult() async {
+    final result = _result;
+    if (result == null || result.isEmpty || _busy) {
+      return;
+    }
+    try {
+      final copy =
+          widget.copyText ??
+          (String text) => Clipboard.setData(ClipboardData(text: text));
+      await copy(result);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _error = null;
+        _status = '已复制翻译结果。';
+      });
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = '复制翻译结果失败：$error';
+          _status = null;
+        });
       }
     }
   }
@@ -146,13 +195,15 @@ class _TranslationDialogState extends State<TranslationDialog> {
   Widget build(BuildContext context) {
     final result = _result;
     final resultLines = result == null ? 0 : result.split('\n').length;
+    final resultTooLong =
+        result != null && (result.length > 144 || resultLines > 9);
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.all(24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560),
+        constraints: const BoxConstraints(maxWidth: 600),
         child: Container(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.fromLTRB(26, 22, 26, 20),
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.circular(22),
@@ -182,12 +233,23 @@ class _TranslationDialogState extends State<TranslationDialog> {
                         ),
                       ),
                     ),
-                    Text(
-                      widget.providerLabel,
-                      style: const TextStyle(
-                        color: kMuted,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: kAccentSoft,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFDDE3FF)),
+                      ),
+                      child: Text(
+                        widget.providerLabel,
+                        style: const TextStyle(
+                          color: Color(0xFF2D2A7A),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ],
@@ -198,10 +260,43 @@ class _TranslationDialogState extends State<TranslationDialog> {
                   style: const TextStyle(color: kMuted, fontSize: 12.5),
                 ),
                 const SizedBox(height: 16),
+                Row(
+                  children: [
+                    const Text(
+                      '输入原文',
+                      style: TextStyle(
+                        color: kMuted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      '${_inputController.text.length}/1000 字',
+                      style: const TextStyle(color: kMuted, fontSize: 11.5),
+                    ),
+                    const SizedBox(width: 4),
+                    TextButton(
+                      key: const Key('translation-clear-input-button'),
+                      onPressed: _busy || _inputController.text.isEmpty
+                          ? null
+                          : _clearInput,
+                      style: TextButton.styleFrom(
+                        foregroundColor: kAccent,
+                        minimumSize: const Size(0, 28),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        textStyle: _dialogButtonTextStyle(fontSize: 12),
+                      ),
+                      child: const Text('清空'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
                 TextField(
                   key: const Key('translation-input-field'),
                   controller: _inputController,
                   enabled: !_busy,
+                  autofocus: true,
                   minLines: 3,
                   maxLines: 4,
                   inputFormatters: <LengthLimitingTextInputFormatter>[
@@ -306,7 +401,24 @@ class _TranslationDialogState extends State<TranslationDialog> {
                       result == null
                           ? '尚未翻译'
                           : '${result.length}/144 字符 · $resultLines/9 行',
-                      style: const TextStyle(color: kMuted, fontSize: 11.5),
+                      style: TextStyle(
+                        color: resultTooLong ? kDanger : kMuted,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    TextButton(
+                      key: const Key('translation-copy-result-button'),
+                      onPressed: result == null || result.isEmpty || _busy
+                          ? null
+                          : _copyResult,
+                      style: TextButton.styleFrom(
+                        foregroundColor: kAccent,
+                        minimumSize: const Size(0, 28),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        textStyle: _dialogButtonTextStyle(fontSize: 12),
+                      ),
+                      child: const Text('复制译文'),
                     ),
                   ],
                 ),
@@ -319,15 +431,21 @@ class _TranslationDialogState extends State<TranslationDialog> {
                     vertical: 12,
                   ),
                   decoration: BoxDecoration(
-                    color: kAccentSoft,
+                    color: resultTooLong
+                        ? const Color(0xFFFFF2F2)
+                        : kAccentSoft,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFDDE3FF)),
+                    border: Border.all(
+                      color: resultTooLong
+                          ? const Color(0xFFF5C6C6)
+                          : const Color(0xFFDDE3FF),
+                    ),
                   ),
                   child: SelectableText(
                     result ?? '—',
                     key: const Key('translation-result-preview'),
-                    style: const TextStyle(
-                      color: Color(0xFF2D2A7A),
+                    style: TextStyle(
+                      color: resultTooLong ? kDanger : const Color(0xFF2D2A7A),
                       fontFamily: 'Consolas',
                       fontFamilyFallback: <String>['monospace'],
                       fontSize: 13.5,
@@ -352,7 +470,13 @@ class _TranslationDialogState extends State<TranslationDialog> {
                         padding: const EdgeInsets.symmetric(horizontal: 18),
                         textStyle: _dialogButtonTextStyle(fontSize: 13.5),
                       ),
-                      child: const Text('仅翻译'),
+                      child: _busy && _busySendAfter == false
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Text('仅翻译'),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
@@ -370,7 +494,7 @@ class _TranslationDialogState extends State<TranslationDialog> {
                           ),
                           textStyle: _dialogButtonTextStyle(fontSize: 14),
                         ),
-                        child: _busy
+                        child: _busy && _busySendAfter == true
                             ? const SizedBox(
                                 width: 18,
                                 height: 18,
@@ -379,7 +503,13 @@ class _TranslationDialogState extends State<TranslationDialog> {
                                   color: Colors.white,
                                 ),
                               )
-                            : Text(_canSendExisting ? '发送翻译结果' : '翻译并发送'),
+                            : Text(
+                                _busy
+                                    ? '请稍候…'
+                                    : _canSendExisting
+                                    ? '发送翻译结果'
+                                    : '翻译并发送',
+                              ),
                       ),
                     ),
                   ],
