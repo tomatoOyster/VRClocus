@@ -3,9 +3,11 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vrc_clock_gui/src/app_settings.dart';
+import 'package:vrc_clock_gui/src/translation_history.dart';
+import 'package:vrc_clock_gui/src/translation_service.dart';
 
 AppSettings _customSettings() {
-  return const AppSettings(
+  return AppSettings(
     mode: 'hardware',
     clockIntervalValue: '5',
     clockIntervalUnit: 'm',
@@ -69,6 +71,17 @@ AppSettings _customSettings() {
     translationOtherKey: 'other-key',
     translationOtherUrl: 'https://example.test/other',
     translationOtherModel: 'other-model',
+    translationHistory: <TranslationHistoryEntry>[
+      TranslationHistoryEntry(
+        id: 'history-1',
+        sourceText: '你好',
+        translatedText: 'Hello',
+        target: TranslationTarget.english,
+        providerLabel: 'Google 翻译',
+        createdAt: DateTime.utc(2026, 12, 27, 8, 30),
+        favorite: true,
+      ),
+    ],
     host: '192.168.1.20',
     port: '9123',
   );
@@ -190,6 +203,33 @@ void main() {
     expect(
       AppSettings.fromJson(<String, dynamic>{'mode': 'about'}).mode,
       'about',
+    );
+  });
+
+  test('round-trips translation history and accepts settings page', () {
+    final settings = AppSettings.fromJson(_customSettings().toJson());
+    expect(settings.mode, 'hardware');
+    expect(settings.translationHistory, hasLength(1));
+    final entry = settings.translationHistory.single;
+    expect(entry.id, 'history-1');
+    expect(entry.sourceText, '你好');
+    expect(entry.translatedText, 'Hello');
+    expect(entry.target, TranslationTarget.english);
+    expect(entry.providerLabel, 'Google 翻译');
+    expect(entry.favorite, isTrue);
+    expect(entry.createdAt.toUtc(), DateTime.utc(2026, 12, 27, 8, 30));
+    expect(
+      AppSettings.fromJson(<String, dynamic>{'mode': 'settings'}).mode,
+      'settings',
+    );
+    expect(
+      AppSettings.fromJson(<String, dynamic>{
+        'translationHistory': <Object?>[
+          <String, Object?>{'sourceText': '', 'translatedText': 'x'},
+          'invalid',
+        ],
+      }).translationHistory,
+      isEmpty,
     );
   });
 

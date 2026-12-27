@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:vrc_clock/vrc_clock.dart';
 
 import 'network_sampler.dart' show isValidIPv4Target;
+import 'translation_history.dart';
 import 'translation_service.dart'
     show translationProviderFromId, translationTargetFromId;
 
@@ -72,6 +73,7 @@ class AppSettings {
     this.translationOtherKey = '',
     this.translationOtherUrl = '',
     this.translationOtherModel = '',
+    this.translationHistory = const <TranslationHistoryEntry>[],
     this.host = '127.0.0.1',
     this.port = '9000',
   });
@@ -139,6 +141,7 @@ class AppSettings {
   final String translationOtherKey;
   final String translationOtherUrl;
   final String translationOtherModel;
+  final List<TranslationHistoryEntry> translationHistory;
   final String host;
   final String port;
 
@@ -168,6 +171,7 @@ class AppSettings {
         'network',
         'translation',
         'location',
+        'settings',
         'about',
       }, defaults.mode),
       clockIntervalValue: _interval(
@@ -384,6 +388,9 @@ class AppSettings {
         json['translationOtherModel'],
         defaults.translationOtherModel,
       ),
+      translationHistory: translationHistoryFromJson(
+        json['translationHistory'],
+      ),
       host: _host(json['host'], defaults.host),
       port: port,
     );
@@ -454,6 +461,9 @@ class AppSettings {
       'translationOtherKey': translationOtherKey,
       'translationOtherUrl': translationOtherUrl,
       'translationOtherModel': translationOtherModel,
+      'translationHistory': translationHistory
+          .map((entry) => entry.toJson())
+          .toList(growable: false),
       'host': host,
       'port': port,
     };

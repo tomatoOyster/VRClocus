@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -11,7 +12,9 @@ import 'package:vrc_clock_gui/src/hardware_sampler.dart';
 import 'package:vrc_clock_gui/src/location_sampler.dart';
 import 'package:vrc_clock_gui/src/network_runner.dart';
 import 'package:vrc_clock_gui/src/network_sampler.dart';
+import 'package:vrc_clock_gui/src/settings_backup.dart';
 import 'package:vrc_clock_gui/src/translation_service.dart';
+import 'package:vrc_clock_gui/src/update_service.dart';
 
 const int _gib = 1024 * 1024 * 1024;
 
@@ -195,6 +198,9 @@ Future<void> _pumpApp(
   MessageSender? locationOscSender,
   ExternalLinkOpener? openExternalLink,
   Future<void> Function(String text)? copyToClipboard,
+  UpdateService? updateService,
+  SettingsExportPathPicker? pickSettingsExportPath,
+  SettingsImportPathPicker? pickSettingsImportPath,
   TranslationService? translationService,
   MessageSender? translationOscSender,
   SettingsStore? settingsStore,
@@ -215,6 +221,9 @@ Future<void> _pumpApp(
       locationOscSender: locationOscSender,
       openExternalLink: openExternalLink,
       copyToClipboard: copyToClipboard,
+      updateService: updateService,
+      pickSettingsExportPath: pickSettingsExportPath,
+      pickSettingsImportPath: pickSettingsImportPath,
       translationService: translationService ?? _FakeTranslationService(),
       translationOscSender: translationOscSender,
       enableFloatingBridge: false,
@@ -1704,4 +1713,198 @@ void main() {
 
     await _unmount(tester);
   });
+
+  testWidgets('settings page checks GitHub release and shows details', (
+    tester,
+  ) async {
+    final opened = <String>[];
+    const releaseUrl =
+        'https://github.com/tomatoOyster/VRClocus/releases/tag/v1.1.0';
+    final updateService = UpdateService(
+      currentVersion: '1.0.0',
+      httpRequest: (uri, headers) async => (
+        statusCode: 200,
+        body: jsonEncode(<String, Object?>{
+          'tag_name': 'v1.1.0',
+          'name': 'VRClocus V1.1.0',
+          'body': '## 更新内容\n- 更新的中文内容',
+          'html_url': releaseUrl,
+          'published_at': '2026-12-27T08:00:00Z',
+          'prerelease': false,
+          'draft': false,
+        }),
+      ),
+    );
+    final runner = _buildRunner();
+    await _pumpApp(
+      tester,
+      runner,
+      updateService: updateService,
+      openExternalLink: (url) async {
+        opened.add(url);
+      },
+    );
+    await tester.tap(find.byKey(const Key('nav-settings')));
+    await tester.pump();
+    expect(find.byKey(const Key('settings-current-version')), findsOneWidget);
+    final check = find.byKey(const Key('settings-check-update-button'));
+    await tester.ensureVisible(check);
+    await tester.pump();
+    await tester.tap(check);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('发现新版本：v1.1.0'), findsOneWidget);
+    expect(find.byKey(const Key('settings-view-release')), findsOneWidget);
+
+    final view = find.byKey(const Key('settings-view-release'));
+    await tester.ensureVisible(view);
+    await tester.pump();
+    await tester.tap(view);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('release-detail-dialog')), findsOneWidget);
+    expect(find.textContaining('更新的中文内容'), findsWidgets);
+    await tester.tap(find.byKey(const Key('release-detail-close')));
+    await tester.pumpAndSettle();
+
+    final download = find.byKey(const Key('settings-download-update'));
+    await tester.ensureVisible(download);
+    await tester.pump();
+    await tester.tap(download);
+    await tester.pump();
+    expect(opened, <String>[releaseUrl]);
+    await _unmount(tester);
+  });
+
+  testWidgets('settings backup exports and imports through path pickers', (
+    tester,
+  ) async {
+    final temp = Directory.systemTemp.createTempSync('vrclocus-backup-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final store = FileSettingsStore(
+      filePath: '${temp.path}${Platform.pathSeparator}settings.json',
+    );
+    final exportPath = '${temp.path}${Platform.pathSeparator}export.json';
+    final importPath = '${temp.path}${Platform.pathSeparator}import.json';
+    File(importPath).writeAsStringSync(
+      jsonEncode(<String, Object?>{
+        'mode': 'about',
+        'clockIntervalValue': '5',
+        'hardwareShowGpu': false,
+      }),
+    );
+    final runner = _buildRunner();
+    await _pumpApp(
+      tester,
+      runner,
+      settingsStore: store,
+      pickSettingsExportPath: (suggestedName) async => exportPath,
+      pickSettingsImportPath: () async => importPath,
+    );
+    await tester.tap(find.byKey(const Key('nav-settings')));
+    await tester.pump();
+
+    final export = find.byKey(const Key('settings-export-button'));
+    await tester.ensureVisible(export);
+    await tester.pump();
+    await tester.tap(export);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(File(exportPath).existsSync(), isTrue);
+    final exported =
+        jsonDecode(File(exportPath).readAsStringSync()) as Map<String, dynamic>;
+    expect(exported['translationProvider'], 'google');
+    expect(exported.containsKey('translationHistory'), isTrue);
+
+    final import = find.byKey(const Key('settings-import-button'));
+    await tester.ensureVisible(import);
+    await tester.pump();
+    await tester.tap(import);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(store.load().mode, 'about');
+    expect(store.load().clockIntervalValue, '5');
+    expect(store.load().hardwareShowGpu, isFalse);
+    expect(find.text('关于'), findsWidgets);
+    await _unmount(tester);
+  });
+
+  testWidgets(
+    'translation successes record history and favorites are reusable',
+    (tester) async {
+      final store = _MemorySettingsStore();
+      final service = _FakeTranslationService(
+        handler: (text, target) async => 'Hello',
+      );
+      final runner = _buildRunner();
+      await _pumpApp(
+        tester,
+        runner,
+        translationService: service,
+        settingsStore: store,
+      );
+      await tester.tap(find.byKey(const Key('nav-translate')));
+      await tester.pump();
+      final openDialog = find.byKey(
+        const Key('open-translation-dialog-button'),
+      );
+      await tester.ensureVisible(openDialog);
+      await tester.pump();
+      await tester.tap(openDialog);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('translation-input-field')),
+        '你好',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('translate-only-button')));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(store.value!.translationHistory, hasLength(1));
+      final entry = store.value!.translationHistory.single;
+      expect(entry.sourceText, '你好');
+      expect(entry.translatedText, 'Hello');
+      expect(entry.favorite, isFalse);
+      await tester.tap(find.byKey(const Key('translate-close-button')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('nav-settings')));
+      await tester.pump();
+      expect(find.textContaining('共 1 条记录，其中 0 条收藏'), findsOneWidget);
+      final openHistory = find.byKey(const Key('settings-open-history-button'));
+      await tester.ensureVisible(openHistory);
+      await tester.pump();
+      await tester.tap(openHistory);
+      await tester.pumpAndSettle();
+      expect(find.text('翻译历史与常用语'), findsWidgets);
+      await tester.tap(find.byKey(Key('history-favorite-${entry.id}')));
+      await tester.pump();
+      expect(store.value!.translationHistory.single.favorite, isTrue);
+      await tester.tap(find.byKey(const Key('history-close-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('只看常用语 (1)'), findsOneWidget);
+
+      final openFavorites = find.byKey(
+        const Key('settings-open-favorites-button'),
+      );
+      await tester.ensureVisible(openFavorites);
+      await tester.pump();
+      await tester.tap(openFavorites);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(Key('history-use-${entry.id}')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('translation-input-field')), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('translation-input-field')))
+            .controller!
+            .text,
+        '你好',
+      );
+      await tester.tap(find.byKey(const Key('translate-close-button')));
+      await tester.pumpAndSettle();
+      await _unmount(tester);
+    },
+  );
 }

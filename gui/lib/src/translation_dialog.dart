@@ -11,6 +11,7 @@ class TranslationDialog extends StatefulWidget {
     required this.providerLabel,
     required this.translate,
     required this.send,
+    this.initialText = '',
     this.onTargetChanged,
     this.onOpenSettings,
   });
@@ -20,6 +21,7 @@ class TranslationDialog extends StatefulWidget {
   final Future<String> Function(String text, TranslationTarget target)
   translate;
   final Future<void> Function(String translated) send;
+  final String initialText;
   final ValueChanged<TranslationTarget>? onTargetChanged;
   final VoidCallback? onOpenSettings;
 
@@ -41,7 +43,8 @@ class _TranslationDialogState extends State<TranslationDialog> {
   void initState() {
     super.initState();
     _target = widget.initialTarget;
-    _inputController = TextEditingController()..addListener(_onInputChanged);
+    _inputController = TextEditingController(text: widget.initialText)
+      ..addListener(_onInputChanged);
   }
 
   @override

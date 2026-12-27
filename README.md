@@ -1,16 +1,16 @@
 # VRClocus
 
-用 Dart 和 VRChat OSC 实现的自动报时、硬件/网络状态、翻译、位置展示与桌面工具 **VRClocus**，包含 **Flutter Windows 桌面界面** 和 **CLI**。当前版本为 **V1.0.0 正式版**。
+用 Dart 和 VRChat OSC 实现的自动报时、硬件/网络状态、翻译、位置展示与桌面工具 **VRClocus**，包含 **Flutter Windows 桌面界面** 和 **CLI**。当前版本为 **V1.1.0 正式版**。
 
 ![VRClocus界面](docs/gui-preview.png)
 
 ## 桌面界面（GUI）
 
-`gui/` 是一个 Flutter Windows 桌面应用，复用核心库的日期格式、时区、精度和 OSC 发送逻辑。左侧有“报时”“硬件”“网络”“翻译”“位置”“关于”六个入口；每个功能页面都是左边看预览和控制，右边修改设置。独立的原生翻译悬浮卡片 `VRClocusFloat.exe`（始终置顶、可拖动）不会自动启动，需在主界面“翻译”页点击“打开悬浮卡片”手动打开。
+`gui/` 是一个 Flutter Windows 桌面应用，复用核心库的日期格式、时区、精度和 OSC 发送逻辑。左侧有“报时”“硬件”“网络”“翻译”“位置”“设置”“关于”七个入口；每个功能页面都是左边看预览和控制，右边修改设置。独立的原生翻译悬浮卡片 `VRClocusFloat.exe`（始终置顶、可拖动）不会自动启动，需在主界面“翻译”页点击“打开悬浮卡片”手动打开。
 
 ### 安装程序（单个 exe）
 
-运行 `dist\VRClocus_Setup_1.0.0.exe`，按界面提示安装即可。它是一个自包含的安装程序，里面已经嵌入完整的 GUI 文件：
+运行 `dist\VRClocus_Setup_1.1.0.exe`，按界面提示安装即可。它是一个自包含的安装程序，里面已经嵌入完整的 GUI 文件：
 
 - 默认安装到 `D:\VRClocus`，可以直接修改输入框，或点击“浏览...”选择其他位置。
 - 安装到开始菜单，并可选择创建桌面快捷方式。
@@ -27,10 +27,10 @@
 
 已构建好的 Windows x64 版本：
 
-- 解压 `dist/VRClocus-1.0.0-windows-x64.zip` 后运行里面的 `VRClocus.exe`
+- 解压 `dist/VRClocus-1.1.0-windows-x64.zip` 后运行里面的 `VRClocus.exe`
 - 或直接运行 `build\VRClocus\VRClocus.exe`
 
-`VRClocus.exe` 需要和 `data` 文件夹、`flutter_windows.dll` 放在一起，不能只复制 exe 文件；同目录的 `VRClocusFloat.exe` 是独立翻译悬浮卡片，`VRClocusLocation.exe` 是位置页使用的 Windows 定位辅助程序，也需要保留。Flutter Windows 目前不支持把桌面应用静态编译成单个独立 exe；安装程序只是把这套文件嵌入并安装到所选目录，官方免安装分发方式仍然是这种“exe + DLL + data 文件夹”目录或 zip。
+`VRClocus.exe` 需要和 `data` 文件夹、`flutter_windows.dll` 放在一起，不能只复制 exe 文件；同目录的 `VRClocusFloat.exe` 是独立翻译悬浮卡片，`VRClocusLocation.exe` 是位置页使用的 Windows 定位辅助程序，`VRClocusFileDialog.exe` 是设置导入导出使用的系统文件选择对话框，也需要保留。Flutter Windows 目前不支持把桌面应用静态编译成单个独立 exe；安装程序只是把这套文件嵌入并安装到所选目录，官方免安装分发方式仍然是这种“exe + DLL + data 文件夹”目录或 zip。
 
 ### 从源码运行
 
@@ -189,6 +189,17 @@ Adapter WLAN
 - 百度翻译会自动完成 `sign` 签名计算；目标语言会映射为百度接口要求的代码（日语的 `to=jp`）。
 - 翻译 API 请求直接由程序发出，不使用浏览器或外部命令行程序。
 
+### 设置页
+
+侧边栏底部新增“设置”页，集中放置全局工具：
+
+![设置页](docs/gui-settings.png)
+
+- **检查更新**：手动点击“检查更新”，读取 `https://api.github.com/repos/tomatoOyster/VRClocus/releases/latest` 的最新 Release，并和当前版本比较。发现新版本时会显示版本号、名称、发布日期和更新说明摘要，可以点击“查看 Release 详情”在应用内查看完整更新说明，或“打开发布页下载”跳到 GitHub Release 页面；不会自动下载或强制升级。请求失败、超时、GitHub API 限流都会显示错误信息。
+- **设置备份**：点击“导出设置”会打开 Windows 保存文件对话框，将当前全部设置导出为 JSON；点击“导入设置”选择一个备份 JSON，校验后替换设置并重新加载界面。备份包含 API Key、手动坐标、翻译历史和常用语等敏感内容，页面会明确提示妥善保管。
+- **翻译历史 / 常用语收藏**：翻译成功后自动记录原文、译文、目标语言、翻译服务和时间（最多保留 200 条，优先保留收藏）。设置页可以打开“翻译历史与常用语”对话框，按“全部 / 常用语”筛选、点击星标收藏、删除单条、清空历史（收藏保留）；点击“使用这条”会把原文带入翻译输入框，并切到该条记录的目标语言。
+- 翻译历史和收藏保存在本机设置文件中，也会包含在设置备份里。
+
 ### 关于页
 
 侧边栏底部新增“关于”页面，集中显示软件介绍、作者、项目链接、开源许可和版本信息。
@@ -212,7 +223,7 @@ Adapter WLAN
 - 位置：位置来源（Windows 定位 / 手动坐标）、刷新间隔和单位、输出格式、小数位、显示系统精度开关、换行显示、消息前缀和后缀、手动纬度/经度。
 - 翻译：翻译 API、目标语言、百度 App ID/密钥、各 AI 服务（含“其他AI”）的 API Key、API 地址和模型。
 - 共享的 VRChat OSC 地址和端口。
-- 上次停留的页面（报时 / 硬件 / 网络 / 翻译 / 位置 / 关于）。
+- 上次停留的页面（报时 / 硬件 / 网络 / 翻译 / 位置 / 设置 / 关于）。
 - 只恢复设置，不恢复发送状态：重启后仍从“已停止”开始，需要手动点击“开始报时”或“开始发送”。
 - 设置文件缺失或损坏时会回退到默认值；单个字段无效时只回退该字段。
 
@@ -232,8 +243,13 @@ Adapter WLAN
 | `gui/lib/src/location_sampler.dart` | 位置快照、坐标格式化和消息生成；通过本机辅助程序读取 Windows 定位。 |
 | `gui/lib/src/location_runner.dart` | 位置消息的异步定时发送控制器，支持立即发送、停止与失败重试。 |
 | `location/VRClocusLocation.cs` | Windows Geolocator 原生辅助程序（`VRClocusLocation.exe`），返回 JSON 经纬度、系统精度和来源。 |
+| `filedialog/FileDialog.cs` | 原生 Windows 保存 / 打开文件对话框辅助程序（`VRClocusFileDialog.exe`）。 |
 | `gui/lib/src/translation_service.dart` | 翻译服务：Google、百度、OpenAI、DeepSeek、MiniMax 请求与解析，AI 系统提示词。 |
 | `gui/lib/src/translation_dialog.dart` | 应用内输入/翻译/发送对话框。 |
+| `gui/lib/src/translation_history.dart` | 翻译历史 / 常用语数据模型、JSON 解析和收藏状态。 |
+| `gui/lib/src/translation_history_dialog.dart` | 翻译历史与常用语列表对话框（筛选、收藏、删除、复用）。 |
+| `gui/lib/src/settings_backup.dart` | 设置导出/导入路径选择（调用系统文件对话框）。 |
+| `gui/lib/src/update_service.dart` | GitHub 最新 Release 读取、版本比较和更新错误处理。 |
 | `gui/lib/src/floating_bridge.dart` | 主程序与独立悬浮卡片之间的本机 loopback 桥接、随机 token 和消息校验。 |
 | `floating/FloatingCard.cs` | 独立的 WinForms 悬浮翻译卡片（无边框、始终置顶、可拖动、仅显示输入/翻译/发送与结果）。 |
 | `gui/lib/src/app_settings.dart` | 设置模型、JSON 序列化、字段校验和 `%APPDATA%\VRClocus\settings.json` 文件存储。 |
@@ -249,7 +265,7 @@ Adapter WLAN
 | `installer/Installer.cs` | 安装界面、默认目录 `D:\VRClocus`、目录选择、解压内嵌 payload、快捷方式和卸载登记。 |
 | `installer/Uninstaller.cs` | 卸载确认界面、按安装清单删除文件、移除快捷方式/注册信息并清理安装目录。 |
 | `installer/Common.cs` | 安装器和卸载器共用的产品信息、快捷方式与注册表逻辑。 |
-| `installer/build.ps1` | 把 GUI Release、卸载器和 payload 打包编译成单个 `dist\VRClocus_Setup_1.0.0.exe`。 |
+| `installer/build.ps1` | 把 GUI Release、卸载器和 payload 打包编译成单个 `dist\VRClocus_Setup_1.1.0.exe`。 |
 | `installer/app.manifest` | `asInvoker` 权限声明、Windows 兼容性和 DPI 感知。 |
 
 重新生成安装程序（在仓库根目录执行）：
@@ -461,9 +477,9 @@ flutter analyze
 flutter test
 ```
 
-当前共 154 个自动化测试：核心库与 CLI 63 个、GUI 91 个。覆盖时间换算与跨日边界、固定偏移与 IANA 时区（含夏令时）、日期/UTC/精度组合、刷新间隔、OSC 字节布局、真实本机 UDP 数据报收发、CLI 持续循环与停止/重试，以及 GUI 的报时预览/开始停止/时区选择/输入校验，还有硬件采样（真实 Win32 读取、`CallNtPowerInformation` CPU 频率、PDH GPU 占用与显存、PDH 热区温度）、硬件摘要格式与 144 字符截断、CPU 占用/频率、温度、GPU 占用/显存等独立开关、温度为空时省略、换行时温度合并到 CPU 行、容量/线程/运行时间等自定义项、单行/换行格式、前后缀、硬件定时发送/立即发送。位置部分覆盖经纬度格式化、1～6 位小数、方向/数字格式、系统精度、换行/前后缀、消息截断、原生定位辅助程序读取、异步定时发送与失败重试、位置页读取/发送、手动坐标校验和设置持久化。网络部分覆盖真实本机网卡/IP/ICMP 延迟/PDH 上下行速度读取、网络消息的单行/多行格式与开关、前缀/后缀、速率单位换算、IPv4 目标校验，以及网络发送、多页面互斥和网络设置重启恢复。翻译部分覆盖 Google/百度/OpenAI/DeepSeek/MiniMax/其他AI 请求构造与响应解析、`/models` 模型自动获取 URL 推导与列表解析、无 API Key 获取模型且不发送 Authorization 头、百度签名、AI 系统提示词、自定义地址和模型、错误提示、缺少翻译 API Key 校验、应用内翻译并发送、仅翻译后复用结果、其他AI 空字段配置与获取模型、翻译设置预填与重启恢复，以及简体中文 locale 和发送按钮字体回退。悬浮卡片部分覆盖本机 loopback 桥接的 token 校验、翻译请求、发送请求、超长拒绝和响应封装。关于页部分覆盖作者信息、开源许可文案、版本显示、GitHub / 官网链接内容、打开链接回调、复制链接和页面持久化。设置部分覆盖默认值（换行默认开启、温度默认开启）、JSON 保存/读取、缺失或损坏文件回退、无效字段过滤、旧设置文件缺少新字段时默认显示，以及报时/硬件/网络/翻译/位置/关于设置重启恢复。
+当前共 162 个自动化测试：核心库与 CLI 63 个、GUI 99 个。覆盖时间换算与跨日边界、固定偏移与 IANA 时区（含夏令时）、日期/UTC/精度组合、刷新间隔、OSC 字节布局、真实本机 UDP 数据报收发、CLI 持续循环与停止/重试，以及 GUI 的报时预览/开始停止/时区选择/输入校验，还有硬件采样（真实 Win32 读取、`CallNtPowerInformation` CPU 频率、PDH GPU 占用与显存、PDH 热区温度）、硬件摘要格式与 144 字符截断、CPU 占用/频率、温度、GPU 占用/显存等独立开关、温度为空时省略、换行时温度合并到 CPU 行、容量/线程/运行时间等自定义项、单行/换行格式、前后缀、硬件定时发送/立即发送。位置部分覆盖经纬度格式化、1～6 位小数、方向/数字格式、系统精度、换行/前后缀、消息截断、原生定位辅助程序读取、异步定时发送与失败重试、位置页读取/发送、手动坐标校验和设置持久化。网络部分覆盖真实本机网卡/IP/ICMP 延迟/PDH 上下行速度读取、网络消息的单行/多行格式与开关、前缀/后缀、速率单位换算、IPv4 目标校验，以及网络发送、多页面互斥和网络设置重启恢复。翻译部分覆盖 Google/百度/OpenAI/DeepSeek/MiniMax/其他AI 请求构造与响应解析、`/models` 模型自动获取 URL 推导与列表解析、无 API Key 获取模型且不发送 Authorization 头、百度签名、AI 系统提示词、自定义地址和模型、错误提示、缺少翻译 API Key 校验、应用内翻译并发送、仅翻译后复用结果、其他AI 空字段配置与获取模型、翻译设置预填与重启恢复，以及简体中文 locale 和发送按钮字体回退。悬浮卡片部分覆盖本机 loopback 桥接的 token 校验、翻译请求、发送请求、超长拒绝和响应封装。关于页部分覆盖作者信息、开源许可文案、版本显示、GitHub / 官网链接内容、打开链接回调、复制链接和页面持久化。设置页部分覆盖 GitHub 最新 Release 解析与版本比较、发布详情和错误提示、设置导出/导入及重载、翻译历史自动记录与去重、收藏/删除/清空、常用语复用。设置部分覆盖默认值（换行默认开启、温度默认开启）、JSON 保存/读取、缺失或损坏文件回退、无效字段过滤、旧设置文件缺少新字段时默认显示，以及报时/硬件/网络/翻译/位置/关于设置重启恢复。
 
-最近一次验证：`dart analyze`、`flutter analyze` 均无问题；63 个核心/CLI 测试与 91 个 GUI 测试全部通过。Flutter Windows Release 构建并启动后，已确认主程序启动时**不会**自动产生 `VRClocusFloat.exe` 进程；只有点击“翻译”页面的“打开悬浮卡片”按钮后，才出现独立的原生窗口（DPI-aware，在 150% 缩放下为 525×282 像素，文字清晰、始终置顶、可拖动）。卡片只有一个输入框和“仅翻译”“翻译并发送”两个按钮，目标语言与所有设置都在主界面。实际在该卡片中输入“你好 VRChat”，通过本机临时模拟的 OpenAI 兼容 API 完成翻译并发送，卡片显示“已翻译并发送到 VRChat。”；测试使用临时本地模拟 API 和测试端口，之后已恢复原有设置。模型列表自动获取、无 API Key 获取模型列表并省略 Authorization 头、其他AI 填写 API 地址后获取模型、Google/百度/OpenAI/DeepSeek/MiniMax/其他AI 的请求格式、签名、系统提示词和解析均通过模拟 HTTP 响应测试；未使用真实的外部 API Key，也没有在 VRChat 客户端内确认最终显示效果。真实 `WindowsHardwareSource` 采样在本机通过 PDH `Thermal Zone Information` 计数器读到 27.85°C（ACPI 热区），默认摘要第一行显示 `CPU x% | Temp 28C`，温度合并到 CPU 行，全部显示选项仍为 9 行；无传感器的机器显示“-- / 传感器不可用”并在消息中省略温度。位置页在实际启动的界面中点击“读取位置”，通过 `VRClocusLocation.exe` / Windows `Geolocator` 成功读取本机定位（WiFi 来源，系统精度 ±123m），界面和消息预览正确显示结果；该真实定位未写入文档，文档截图使用示例坐标。手动坐标读取、坐标校验、1～6 位小数、格式切换、精度开关、换行、前后缀和发送到测试 OSC 接收器均有自动化测试。硬件页、网络页、位置页的实时/按需读取、多页面互斥、设置保存和重启恢复继续通过测试。关于页已在真实界面中打开核对：作者、CC BY-NC 4.0 说明、GitHub/官网链接、复制按钮、版本 v1.0.0 与版权行均正常显示；链接打开与复制回调通过测试。界面已固定 `zh-CN` locale，并为“开始发送”“立即发送”等按钮设置简体中文字体回退顺序；按钮文字源码均为简体中文，重启后仍正常显示。安装程序实测正常，当前安装已升级为 `D:\VRClocus` 下的 `VRClocus.exe` `1.0.0`，并包含 `VRClocusFloat.exe` 与 `VRClocusLocation.exe`。
+最近一次验证：`dart analyze`、`flutter analyze` 均无问题；63 个核心/CLI 测试与 99 个 GUI 测试全部通过。Flutter Windows Release 构建并启动后，已确认主程序启动时**不会**自动产生 `VRClocusFloat.exe` 进程；只有点击“翻译”页面的“打开悬浮卡片”按钮后，才出现独立的原生窗口（DPI-aware，在 150% 缩放下为 525×282 像素，文字清晰、始终置顶、可拖动）。卡片只有一个输入框和“仅翻译”“翻译并发送”两个按钮，目标语言与所有设置都在主界面。实际在该卡片中输入“你好 VRChat”，通过本机临时模拟的 OpenAI 兼容 API 完成翻译并发送，卡片显示“已翻译并发送到 VRChat。”；测试使用临时本地模拟 API 和测试端口，之后已恢复原有设置。模型列表自动获取、无 API Key 获取模型列表并省略 Authorization 头、其他AI 填写 API 地址后获取模型、Google/百度/OpenAI/DeepSeek/MiniMax/其他AI 的请求格式、签名、系统提示词和解析均通过模拟 HTTP 响应测试；未使用真实的外部 API Key，也没有在 VRChat 客户端内确认最终显示效果。真实 `WindowsHardwareSource` 采样在本机通过 PDH `Thermal Zone Information` 计数器读到 27.85°C（ACPI 热区），默认摘要第一行显示 `CPU x% | Temp 28C`，温度合并到 CPU 行，全部显示选项仍为 9 行；无传感器的机器显示“-- / 传感器不可用”并在消息中省略温度。位置页在实际启动的界面中点击“读取位置”，通过 `VRClocusLocation.exe` / Windows `Geolocator` 成功读取本机定位（WiFi 来源，系统精度 ±123m），界面和消息预览正确显示结果；该真实定位未写入文档，文档截图使用示例坐标。手动坐标读取、坐标校验、1～6 位小数、格式切换、精度开关、换行、前后缀和发送到测试 OSC 接收器均有自动化测试。硬件页、网络页、位置页的实时/按需读取、多页面互斥、设置保存和重启恢复继续通过测试。关于页已在真实界面中打开核对：作者、CC BY-NC 4.0 说明、GitHub/官网链接、复制按钮、版本 v1.1.0 与版权行均正常显示；链接打开与复制回调通过测试。设置页已在真实界面中打开：检查更新成功读取 GitHub 最新 Release 并显示“当前已是最新版本”，Release 详情窗口可显示完整更新说明；“导出设置”会弹出原生 Windows 保存对话框并成功写出 JSON。设置导入并重载、更新错误提示、翻译历史写入/收藏/筛选/删除/常用语复用由自动化测试覆盖。界面已固定 `zh-CN` locale，并为“开始发送”“立即发送”等按钮设置简体中文字体回退顺序；按钮文字源码均为简体中文，重启后仍正常显示。安装程序实测正常，当前安装已升级为 `D:\VRClocus` 下的 `VRClocus.exe` `1.1.0`，并包含 `VRClocusFloat.exe` 与 `VRClocusLocation.exe`。
 
 ## 参考
 

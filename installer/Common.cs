@@ -9,7 +9,7 @@ namespace VrcClockInstaller
     internal static class Product
     {
         public const string DisplayName = "VRClocus";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
         public const string DefaultInstallDir = @"D:\VRClocus";
         public const string MainExeName = "VRClocus.exe";
         public const string LegacyMainExeName = "vrc_clock_gui.exe";

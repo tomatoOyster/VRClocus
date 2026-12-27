@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart' show LengthLimitingTextInputFormatter;
@@ -16,11 +17,23 @@ import 'location_runner.dart';
 import 'location_sampler.dart';
 import 'network_runner.dart';
 import 'network_sampler.dart';
+import 'settings_backup.dart';
 import 'time_zone_picker_dialog.dart';
+import 'translation_history.dart';
+import 'translation_history_dialog.dart';
 import 'translation_dialog.dart';
 import 'translation_service.dart';
+import 'update_service.dart';
 
-enum _FeatureMode { clock, hardware, network, translation, location, about }
+enum _FeatureMode {
+  clock,
+  hardware,
+  network,
+  translation,
+  location,
+  settings,
+  about,
+}
 
 enum _HardwareField {
   names,
@@ -53,6 +66,10 @@ class ClockHomePage extends StatefulWidget {
     this.locationOscSender,
     this.openExternalLink,
     this.copyToClipboard,
+    this.updateService,
+    this.pickSettingsExportPath,
+    this.pickSettingsImportPath,
+    this.onReloadRequested,
     this.translationService,
     this.translationOscSender,
     this.enableFloatingBridge = true,
@@ -69,6 +86,10 @@ class ClockHomePage extends StatefulWidget {
   final MessageSender? locationOscSender;
   final ExternalLinkOpener? openExternalLink;
   final Future<void> Function(String text)? copyToClipboard;
+  final UpdateService? updateService;
+  final SettingsExportPathPicker? pickSettingsExportPath;
+  final SettingsImportPathPicker? pickSettingsImportPath;
+  final VoidCallback? onReloadRequested;
   final TranslationService? translationService;
   final MessageSender? translationOscSender;
   final bool enableFloatingBridge;
@@ -92,6 +113,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
   late final bool _ownsLocationRunner;
   late final LocationSource _locationSource;
   late final TranslationService _translationService;
+  late final UpdateService _updateService;
   late final Listenable _listenables;
   late final TextEditingController _intervalController;
   late final TextEditingController _hardwareIntervalController;
@@ -176,6 +198,14 @@ class _ClockHomePageState extends State<ClockHomePage> {
   LocationSnapshot? _locationSnapshot;
   String? _locationSourceError;
   bool _locationReading = false;
+  List<TranslationHistoryEntry> _translationHistory =
+      <TranslationHistoryEntry>[];
+  UpdateInfo? _updateRelease;
+  bool _updateIsNewer = false;
+  bool _updateChecking = false;
+  bool _updateChecked = false;
+  String? _updateError;
+  bool _settingsTransferBusy = false;
 
   @override
   void initState() {
@@ -187,6 +217,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
       'network' => _FeatureMode.network,
       'translation' => _FeatureMode.translation,
       'location' => _FeatureMode.location,
+      'settings' => _FeatureMode.settings,
       'about' => _FeatureMode.about,
       _ => _FeatureMode.clock,
     };
@@ -248,6 +279,10 @@ class _ClockHomePageState extends State<ClockHomePage> {
           sendMessage: widget.locationOscSender,
         );
     _translationService = widget.translationService ?? TranslationService();
+    _updateService = widget.updateService ?? UpdateService();
+    _translationHistory = List<TranslationHistoryEntry>.of(
+      stored.translationHistory,
+    );
     _listenables = Listenable.merge(<Listenable>[
       _runner,
       _hardwareRunner,
@@ -1423,15 +1458,337 @@ class _ClockHomePageState extends State<ClockHomePage> {
     }
   }
 
+  Future<String> _translateWithHistory(
+    String text,
+    TranslationTarget target,
+  ) async {
+    final translated = await _translationService.translate(
+      text: text,
+      config: _translationConfigFor(target),
+    );
+    _recordTranslation(text, translated, target);
+    return translated;
+  }
+
+  void _recordTranslation(
+    String sourceText,
+    String translatedText,
+    TranslationTarget target,
+  ) {
+    if (!mounted) {
+      return;
+    }
+    final now = DateTime.now();
+    final index = _translationHistory.indexWhere(
+      (entry) =>
+          entry.sourceText == sourceText &&
+          entry.translatedText == translatedText &&
+          entry.target == target,
+    );
+    setState(() {
+      if (index >= 0) {
+        final existing = _translationHistory.removeAt(index);
+        _translationHistory.insert(
+          0,
+          existing.copyWith(
+            createdAt: now,
+            providerLabel: _translationProvider.label,
+          ),
+        );
+      } else {
+        _translationHistory.insert(
+          0,
+          TranslationHistoryEntry(
+            id: '${now.microsecondsSinceEpoch}',
+            sourceText: sourceText,
+            translatedText: translatedText,
+            target: target,
+            providerLabel: _translationProvider.label,
+            createdAt: now,
+          ),
+        );
+      }
+      if (_translationHistory.length > 200) {
+        for (
+          var i = _translationHistory.length - 1;
+          i >= 0 && _translationHistory.length > 200;
+          i--
+        ) {
+          if (!_translationHistory[i].favorite) {
+            _translationHistory.removeAt(i);
+          }
+        }
+      }
+    });
+    _saveSettings();
+  }
+
+  TranslationHistoryEntry _toggleHistoryFavorite(
+    TranslationHistoryEntry entry,
+  ) {
+    final index = _translationHistory.indexWhere((item) => item.id == entry.id);
+    if (index < 0) {
+      return entry;
+    }
+    final updated = _translationHistory[index].copyWith(
+      favorite: !_translationHistory[index].favorite,
+    );
+    setState(() => _translationHistory[index] = updated);
+    _saveSettings();
+    return updated;
+  }
+
+  void _deleteHistoryEntry(TranslationHistoryEntry entry) {
+    setState(
+      () => _translationHistory.removeWhere((item) => item.id == entry.id),
+    );
+    _saveSettings();
+  }
+
+  List<TranslationHistoryEntry> _clearTranslationHistory() {
+    setState(() => _translationHistory.removeWhere((item) => !item.favorite));
+    _saveSettings();
+    return List<TranslationHistoryEntry>.of(_translationHistory);
+  }
+
+  Future<void> _openTranslationHistory({bool favoritesOnly = false}) async {
+    final selected = await showDialog<TranslationHistoryEntry>(
+      context: context,
+      builder: (dialogContext) => TranslationHistoryDialog(
+        entries: _translationHistory,
+        initialFavoritesOnly: favoritesOnly,
+        onToggleFavorite: _toggleHistoryFavorite,
+        onDelete: _deleteHistoryEntry,
+        onClearHistory: _clearTranslationHistory,
+      ),
+    );
+    if (selected != null && mounted) {
+      _selectTranslationTarget(selected.target);
+      await _openTranslationDialog(initialText: selected.sourceText);
+    }
+  }
+
+  Future<void> _checkForUpdates() async {
+    if (_updateChecking) {
+      return;
+    }
+    setState(() {
+      _updateChecking = true;
+      _updateError = null;
+      _updateChecked = false;
+      _updateRelease = null;
+      _updateIsNewer = false;
+    });
+    try {
+      final result = await _updateService.fetchLatestRelease();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _updateChecking = false;
+        _updateChecked = true;
+        _updateRelease = result.release;
+        _updateIsNewer = result.isNewer;
+      });
+    } on UpdateException catch (error) {
+      if (mounted) {
+        setState(() {
+          _updateChecking = false;
+          _updateChecked = true;
+          _updateError = error.message;
+        });
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _updateChecking = false;
+          _updateChecked = true;
+          _updateError = '检查更新失败：$error';
+        });
+      }
+    }
+  }
+
+  Future<void> _showReleaseDetails(UpdateInfo release) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        key: const Key('release-detail-dialog'),
+        insetPadding: const EdgeInsets.all(24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 660, maxHeight: 680),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 18, 24, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Release 详情',
+                        style: TextStyle(
+                          color: kInk,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      key: const Key('release-detail-close'),
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                      child: const Text('关闭'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  release.name.isEmpty ? release.tagName : release.name,
+                  style: const TextStyle(
+                    color: kInk,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  <String>[
+                    release.tagName,
+                    if (release.publishedAt != null)
+                      '发布于 ${_formatUpdateDate(release.publishedAt)}',
+                  ].join(' · '),
+                  style: const TextStyle(color: kMuted, fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+                const Divider(height: 1, color: kBorder),
+                const SizedBox(height: 12),
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      release.body.isEmpty
+                          ? '这个 Release 没有填写更新说明。'
+                          : release.body,
+                      key: const Key('release-detail-body'),
+                      style: const TextStyle(
+                        color: kInk,
+                        fontSize: 13.5,
+                        height: 1.55,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton(
+                    key: const Key('release-detail-open'),
+                    onPressed: () => _openAboutLink(release.htmlUrl),
+                    child: const Text('在浏览器打开 Release 页面'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _formatUpdateDate(DateTime? value) {
+    if (value == null) {
+      return '';
+    }
+    final local = value.toLocal();
+    return '${local.year}-${_two(local.month)}-${_two(local.day)}';
+  }
+
+  void _showSettingsMessage(String message) {
+    if (!mounted) {
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  String _backupFileName() {
+    final now = DateTime.now();
+    return 'VRClocus-settings-${now.year}${_two(now.month)}'
+        '${_two(now.day)}-${_two(now.hour)}${_two(now.minute)}'
+        '${_two(now.second)}.json';
+  }
+
+  Future<void> _exportSettings() async {
+    if (_settingsTransferBusy) {
+      return;
+    }
+    setState(() => _settingsTransferBusy = true);
+    try {
+      final picker = widget.pickSettingsExportPath ?? pickSettingsExportPath;
+      final path = await picker(_backupFileName());
+      if (path == null) {
+        return;
+      }
+      final text = const JsonEncoder.withIndent('  ')
+          .convert(_currentSettings().toJson());
+      File(path).writeAsStringSync(text, flush: true);
+      _showSettingsMessage('设置已导出：$path');
+    } on Object catch (error) {
+      _showSettingsMessage('导出设置失败：$error');
+    } finally {
+      if (mounted) {
+        setState(() => _settingsTransferBusy = false);
+      }
+    }
+  }
+
+  Future<void> _importSettings() async {
+    if (_settingsTransferBusy) {
+      return;
+    }
+    setState(() => _settingsTransferBusy = true);
+    try {
+      final picker = widget.pickSettingsImportPath ?? pickSettingsImportPath;
+      final path = await picker();
+      if (path == null) {
+        return;
+      }
+      final raw = File(path).readAsStringSync();
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) {
+        throw const FormatException('文件内容不是 JSON 设置对象。');
+      }
+      final map = decoded.map((key, value) => MapEntry(key.toString(), value));
+      const knownKeys = <String>{
+        'clockIntervalValue',
+        'hardwareShowCpu',
+        'translationProvider',
+        'locationFormat',
+      };
+      if (!map.keys.any(knownKeys.contains)) {
+        throw const FormatException('这不是 VRClocus 设置备份文件。');
+      }
+      final imported = AppSettings.fromJson(map);
+      _settingsStore.save(imported);
+      _showSettingsMessage('设置已导入，正在重新加载…');
+      widget.onReloadRequested?.call();
+    } on Object catch (error) {
+      _showSettingsMessage('导入设置失败：$error');
+    } finally {
+      if (mounted) {
+        setState(() => _settingsTransferBusy = false);
+      }
+    }
+  }
+
   Future<void> _openFloatingCard() async {
     if (!widget.enableFloatingBridge) {
       return;
     }
     final bridge = _floatingBridge ??= FloatingBridge(
-      translate: (text, target) => _translationService.translate(
-        text: text,
-        config: _translationConfigFor(target),
-      ),
+      translate: _translateWithHistory,
       send: _sendTranslatedMessage,
       currentTarget: () => _translationTarget,
     );
@@ -1441,16 +1798,14 @@ class _ClockHomePageState extends State<ClockHomePage> {
     }
   }
 
-  Future<void> _openTranslationDialog() async {
+  Future<void> _openTranslationDialog({String initialText = ''}) async {
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => TranslationDialog(
         initialTarget: _translationTarget,
         providerLabel: _translationProvider.label,
-        translate: (text, target) => _translationService.translate(
-          text: text,
-          config: _translationConfigFor(target),
-        ),
+        initialText: initialText,
+        translate: _translateWithHistory,
         send: _sendTranslatedMessage,
         onTargetChanged: _selectTranslationTarget,
         onOpenSettings: () {
@@ -1477,103 +1832,101 @@ class _ClockHomePageState extends State<ClockHomePage> {
     _saveSettings();
   }
 
-  void _saveSettings() {
-    _settingsStore.save(
-      AppSettings(
-        mode: switch (_mode) {
-          _FeatureMode.clock => 'clock',
-          _FeatureMode.hardware => 'hardware',
-          _FeatureMode.network => 'network',
-          _FeatureMode.translation => 'translation',
-          _FeatureMode.location => 'location',
-          _FeatureMode.about => 'about',
-        },
-        clockIntervalValue: _intervalController.text.trim(),
-        clockIntervalUnit: _intervalUnit,
-        timeZone: _timeZone.label,
-        precision: _precision.name,
-        showDate: _showDate,
-        showUtc: _showUtc,
-        hardwareIntervalValue: _hardwareIntervalController.text.trim(),
-        hardwareIntervalUnit: _hardwareIntervalUnit,
-        hardwareShowNames: _hardwareShowNames,
-        hardwareShowCpu: _hardwareShowCpu,
-        hardwareShowCpuFrequency: _hardwareShowCpuFrequency,
-        hardwareShowTemperature: _hardwareShowTemperature,
-        hardwareShowGpu: _hardwareShowGpu,
-        hardwareShowVram: _hardwareShowVram,
-        hardwareShowMemory: _hardwareShowMemory,
-        hardwareShowDisk: _hardwareShowDisk,
-        hardwareShowMemoryDetail: _hardwareShowMemoryDetail,
-        hardwareShowDiskDetail: _hardwareShowDiskDetail,
-        hardwareShowThreads: _hardwareShowThreads,
-        hardwareShowUptime: _hardwareShowUptime,
-        hardwareMultiline: _hardwareMultiline,
-        hardwarePrefix: _hardwarePrefixController.text,
-        hardwareSuffix: _hardwareSuffixController.text,
-        networkIntervalValue: _networkIntervalController.text.trim(),
-        networkIntervalUnit: _networkIntervalUnit,
-        networkShowStatus: _networkShowStatus,
-        networkShowPing: _networkShowPing,
-        networkShowDownload: _networkShowDownload,
-        networkShowUpload: _networkShowUpload,
-        networkShowIp: _networkShowIp,
-        networkShowAdapter: _networkShowAdapter,
-        networkMultiline: _networkMultiline,
-        networkPrefix: _networkPrefixController.text,
-        networkSuffix: _networkSuffixController.text,
-        networkPingTarget: _networkPingTargetController.text.trim(),
-        locationIntervalValue: _locationIntervalController.text.trim(),
-        locationIntervalUnit: _locationIntervalUnit,
-        locationFormat: _locationFormat.name,
-        locationDecimals: _locationDecimals,
-        locationShowAccuracy: _locationShowAccuracy,
-        locationMultiline: _locationMultiline,
-        locationPrefix: _locationPrefixController.text,
-        locationSuffix: _locationSuffixController.text,
-        locationUseManual: _locationUseManual,
-        locationManualLatitude: _locationManualLatitudeController.text.trim(),
-        locationManualLongitude: _locationManualLongitudeController.text.trim(),
-        translationProvider: _translationProvider.id,
-        translationTarget: _translationTarget.id,
-        translationBaiduAppId: _translationBaiduAppIdController.text.trim(),
-        translationBaiduSecret: _translationBaiduSecretController.text.trim(),
-        translationOpenaiKey:
-            _translationKeyControllers[TranslationProvider.openai]!.text.trim(),
-        translationOpenaiUrl:
-            _translationUrlControllers[TranslationProvider.openai]!.text.trim(),
-        translationOpenaiModel:
-            _translationModelControllers[TranslationProvider.openai]!.text
-                .trim(),
-        translationDeepseekKey:
-            _translationKeyControllers[TranslationProvider.deepseek]!.text
-                .trim(),
-        translationDeepseekUrl:
-            _translationUrlControllers[TranslationProvider.deepseek]!.text
-                .trim(),
-        translationDeepseekModel:
-            _translationModelControllers[TranslationProvider.deepseek]!.text
-                .trim(),
-        translationMinimaxKey:
-            _translationKeyControllers[TranslationProvider.minimax]!.text
-                .trim(),
-        translationMinimaxUrl:
-            _translationUrlControllers[TranslationProvider.minimax]!.text
-                .trim(),
-        translationMinimaxModel:
-            _translationModelControllers[TranslationProvider.minimax]!.text
-                .trim(),
-        translationOtherKey:
-            _translationKeyControllers[TranslationProvider.other]!.text.trim(),
-        translationOtherUrl:
-            _translationUrlControllers[TranslationProvider.other]!.text.trim(),
-        translationOtherModel:
-            _translationModelControllers[TranslationProvider.other]!.text
-                .trim(),
-        host: _hostController.text.trim(),
-        port: _portController.text.trim(),
-      ),
+  AppSettings _currentSettings() {
+    return AppSettings(
+      mode: switch (_mode) {
+        _FeatureMode.clock => 'clock',
+        _FeatureMode.hardware => 'hardware',
+        _FeatureMode.network => 'network',
+        _FeatureMode.translation => 'translation',
+        _FeatureMode.location => 'location',
+        _FeatureMode.settings => 'settings',
+        _FeatureMode.about => 'about',
+      },
+      clockIntervalValue: _intervalController.text.trim(),
+      clockIntervalUnit: _intervalUnit,
+      timeZone: _timeZone.label,
+      precision: _precision.name,
+      showDate: _showDate,
+      showUtc: _showUtc,
+      hardwareIntervalValue: _hardwareIntervalController.text.trim(),
+      hardwareIntervalUnit: _hardwareIntervalUnit,
+      hardwareShowNames: _hardwareShowNames,
+      hardwareShowCpu: _hardwareShowCpu,
+      hardwareShowCpuFrequency: _hardwareShowCpuFrequency,
+      hardwareShowTemperature: _hardwareShowTemperature,
+      hardwareShowGpu: _hardwareShowGpu,
+      hardwareShowVram: _hardwareShowVram,
+      hardwareShowMemory: _hardwareShowMemory,
+      hardwareShowDisk: _hardwareShowDisk,
+      hardwareShowMemoryDetail: _hardwareShowMemoryDetail,
+      hardwareShowDiskDetail: _hardwareShowDiskDetail,
+      hardwareShowThreads: _hardwareShowThreads,
+      hardwareShowUptime: _hardwareShowUptime,
+      hardwareMultiline: _hardwareMultiline,
+      hardwarePrefix: _hardwarePrefixController.text,
+      hardwareSuffix: _hardwareSuffixController.text,
+      networkIntervalValue: _networkIntervalController.text.trim(),
+      networkIntervalUnit: _networkIntervalUnit,
+      networkShowStatus: _networkShowStatus,
+      networkShowPing: _networkShowPing,
+      networkShowDownload: _networkShowDownload,
+      networkShowUpload: _networkShowUpload,
+      networkShowIp: _networkShowIp,
+      networkShowAdapter: _networkShowAdapter,
+      networkMultiline: _networkMultiline,
+      networkPrefix: _networkPrefixController.text,
+      networkSuffix: _networkSuffixController.text,
+      networkPingTarget: _networkPingTargetController.text.trim(),
+      locationIntervalValue: _locationIntervalController.text.trim(),
+      locationIntervalUnit: _locationIntervalUnit,
+      locationFormat: _locationFormat.name,
+      locationDecimals: _locationDecimals,
+      locationShowAccuracy: _locationShowAccuracy,
+      locationMultiline: _locationMultiline,
+      locationPrefix: _locationPrefixController.text,
+      locationSuffix: _locationSuffixController.text,
+      locationUseManual: _locationUseManual,
+      locationManualLatitude: _locationManualLatitudeController.text.trim(),
+      locationManualLongitude: _locationManualLongitudeController.text.trim(),
+      translationProvider: _translationProvider.id,
+      translationTarget: _translationTarget.id,
+      translationBaiduAppId: _translationBaiduAppIdController.text.trim(),
+      translationBaiduSecret: _translationBaiduSecretController.text.trim(),
+      translationOpenaiKey:
+          _translationKeyControllers[TranslationProvider.openai]!.text.trim(),
+      translationOpenaiUrl:
+          _translationUrlControllers[TranslationProvider.openai]!.text.trim(),
+      translationOpenaiModel:
+          _translationModelControllers[TranslationProvider.openai]!.text.trim(),
+      translationDeepseekKey:
+          _translationKeyControllers[TranslationProvider.deepseek]!.text.trim(),
+      translationDeepseekUrl:
+          _translationUrlControllers[TranslationProvider.deepseek]!.text.trim(),
+      translationDeepseekModel:
+          _translationModelControllers[TranslationProvider.deepseek]!.text
+              .trim(),
+      translationMinimaxKey:
+          _translationKeyControllers[TranslationProvider.minimax]!.text.trim(),
+      translationMinimaxUrl:
+          _translationUrlControllers[TranslationProvider.minimax]!.text.trim(),
+      translationMinimaxModel:
+          _translationModelControllers[TranslationProvider.minimax]!.text
+              .trim(),
+      translationOtherKey:
+          _translationKeyControllers[TranslationProvider.other]!.text.trim(),
+      translationOtherUrl:
+          _translationUrlControllers[TranslationProvider.other]!.text.trim(),
+      translationOtherModel:
+          _translationModelControllers[TranslationProvider.other]!.text.trim(),
+      translationHistory: _translationHistory,
+      host: _hostController.text.trim(),
+      port: _portController.text.trim(),
     );
+  }
+
+  void _saveSettings() {
+    _settingsStore.save(_currentSettings());
   }
 
   String _messageAt(DateTime now) {
@@ -1634,6 +1987,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
           _FeatureMode.network => networkRunning,
           _FeatureMode.translation => false,
           _FeatureMode.location => locationRunning,
+          _FeatureMode.settings => false,
           _FeatureMode.about => false,
         };
 
@@ -1670,6 +2024,7 @@ class _ClockHomePageState extends State<ClockHomePage> {
                                   _FeatureMode.network => '网络',
                                   _FeatureMode.translation => '翻译',
                                   _FeatureMode.location => '位置',
+                                  _FeatureMode.settings => '设置',
                                   _FeatureMode.about => '关于',
                                 },
                                 running: activeRunning,
@@ -1709,6 +2064,9 @@ class _ClockHomePageState extends State<ClockHomePage> {
                                     } else if (_mode == _FeatureMode.about) {
                                       left = _buildAboutInfoPanel();
                                       right = _buildAboutLinksPanel();
+                                    } else if (_mode == _FeatureMode.settings) {
+                                      left = _buildSettingsUpdatePanel();
+                                      right = _buildSettingsToolsPanel();
                                     } else {
                                       left = _buildTranslationInfoPanel();
                                       right = _buildTranslationSettingsPanel(
@@ -1830,6 +2188,14 @@ class _ClockHomePageState extends State<ClockHomePage> {
             onTap: () => _setMode(_FeatureMode.location),
           ),
           const Spacer(),
+          _NavItem(
+            key: const Key('nav-settings'),
+            label: '设置',
+            selected: _mode == _FeatureMode.settings,
+            running: false,
+            onTap: () => _setMode(_FeatureMode.settings),
+          ),
+          const SizedBox(height: 6),
           _NavItem(
             key: const Key('nav-about'),
             label: '关于',
@@ -4088,6 +4454,290 @@ class _ClockHomePageState extends State<ClockHomePage> {
           const Text(
             '位置属于敏感信息：发送到 VRChat 后，所有能看到聊天框的人都会看到它。默认仅在点击“读取位置”或“开始发送”后访问系统定位，不会上传到其他服务器。',
             style: TextStyle(color: kMuted, fontSize: 11.5, height: 1.4),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSettingsUpdatePanel() {
+    final release = _updateRelease;
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '软件更新',
+            style: TextStyle(
+              color: kInk,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '当前版本：v$packageVersion',
+            key: const Key('settings-current-version'),
+            style: const TextStyle(
+              color: kInk,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '检查 GitHub 上的最新 Release。发现新版本也不会自动安装或强制升级，你可以先查看更新说明，再自行打开发布页下载。',
+            style: TextStyle(color: kMuted, fontSize: 12.5, height: 1.5),
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              FilledButton(
+                key: const Key('settings-check-update-button'),
+                onPressed: _updateChecking ? null : _checkForUpdates,
+                style: FilledButton.styleFrom(
+                  backgroundColor: kAccent,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 44),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  textStyle: _buttonTextStyle(fontSize: 13.5),
+                ),
+                child: Text(_updateChecking ? '正在检查…' : '检查更新'),
+              ),
+              TextButton(
+                key: const Key('settings-open-releases-page'),
+                onPressed: () => _openAboutLink(
+                  'https://github.com/tomatoOyster/VRClocus/releases',
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: kAccent,
+                  textStyle: _buttonTextStyle(fontSize: 13),
+                ),
+                child: const Text('打开 Releases 页面'),
+              ),
+            ],
+          ),
+          if (_updateError != null) ...[
+            const SizedBox(height: 12),
+            _ErrorBanner(message: _updateError!),
+          ],
+          if (_updateChecked && _updateError == null && release != null) ...[
+            const SizedBox(height: 14),
+            Container(
+              key: const Key('settings-update-result'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: kSoftSurface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: kBorder),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _updateIsNewer ? '发现新版本：${release.tagName}' : '当前已是最新版本',
+                    style: TextStyle(
+                      color: _updateIsNewer ? kAccent : kInk,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  if (release.name.isNotEmpty)
+                    Text(
+                      release.name,
+                      style: const TextStyle(
+                        color: kInk,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  const SizedBox(height: 3),
+                  Text(
+                    <String>[
+                      '版本 ${release.tagName}',
+                      if (release.publishedAt != null)
+                        '发布于 ${_formatUpdateDate(release.publishedAt)}',
+                    ].join(' · '),
+                    style: const TextStyle(color: kMuted, fontSize: 12),
+                  ),
+                  if (_updateIsNewer && release.body.trim().isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      release.body.trim(),
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: kInk,
+                        fontSize: 12.5,
+                        height: 1.5,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton(
+                        key: const Key('settings-view-release'),
+                        onPressed: () => _showReleaseDetails(release),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: kInk,
+                          minimumSize: const Size(0, 38),
+                          side: const BorderSide(color: kBorder),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          textStyle: _buttonTextStyle(fontSize: 12.5),
+                        ),
+                        child: const Text('查看 Release 详情'),
+                      ),
+                      if (_updateIsNewer)
+                        FilledButton(
+                          key: const Key('settings-download-update'),
+                          onPressed: () => _openAboutLink(release.htmlUrl),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: kAccent,
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(0, 38),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            textStyle: _buttonTextStyle(fontSize: 12.5),
+                          ),
+                          child: const Text('打开发布页下载'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSettingsToolsPanel() {
+    final favoriteCount = _translationHistory
+        .where((entry) => entry.favorite)
+        .length;
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '设置备份',
+            style: TextStyle(
+              color: kInk,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 7),
+          const Text(
+            '导出当前的全部设置和翻译历史 / 常用语为 JSON 文件，或从备份文件导入并重新加载。备份包含 API Key、手动坐标和翻译内容等敏感信息，请妥善保管。',
+            style: TextStyle(color: kMuted, fontSize: 12.5, height: 1.5),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              OutlinedButton(
+                key: const Key('settings-export-button'),
+                onPressed: _settingsTransferBusy ? null : _exportSettings,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kInk,
+                  minimumSize: const Size(0, 42),
+                  side: const BorderSide(color: kBorder),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  textStyle: _buttonTextStyle(fontSize: 13),
+                ),
+                child: const Text('导出设置'),
+              ),
+              OutlinedButton(
+                key: const Key('settings-import-button'),
+                onPressed: _settingsTransferBusy ? null : _importSettings,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kInk,
+                  minimumSize: const Size(0, 42),
+                  side: const BorderSide(color: kBorder),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  textStyle: _buttonTextStyle(fontSize: 13),
+                ),
+                child: const Text('导入设置'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 16),
+          const Text(
+            '翻译历史与常用语',
+            style: TextStyle(
+              color: kInk,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 7),
+          Text(
+            '共 ${_translationHistory.length} 条记录，其中 $favoriteCount 条收藏。翻译成功的内容会自动记录；可以收藏为常用语，再次使用时会带入翻译输入框。',
+            style: const TextStyle(color: kMuted, fontSize: 12.5, height: 1.5),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              FilledButton(
+                key: const Key('settings-open-history-button'),
+                onPressed: () => _openTranslationHistory(),
+                style: FilledButton.styleFrom(
+                  backgroundColor: kAccent,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 42),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  textStyle: _buttonTextStyle(fontSize: 13),
+                ),
+                child: const Text('查看翻译历史'),
+              ),
+              OutlinedButton(
+                key: const Key('settings-open-favorites-button'),
+                onPressed: () => _openTranslationHistory(favoritesOnly: true),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kInk,
+                  minimumSize: const Size(0, 42),
+                  side: const BorderSide(color: kBorder),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  textStyle: _buttonTextStyle(fontSize: 13),
+                ),
+                child: Text('只看常用语 ($favoriteCount)'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 14),
+          const Text(
+            '软件信息、作者、项目链接和开源许可可以在侧边栏底部的“关于”页查看。',
+            style: TextStyle(color: kMuted, fontSize: 12, height: 1.5),
           ),
         ],
       ),

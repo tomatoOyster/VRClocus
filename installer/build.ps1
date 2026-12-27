@@ -9,7 +9,7 @@ $workDir = Join-Path $root 'build\installer'
 $payloadDir = Join-Path $workDir 'payload'
 $payloadZip = Join-Path $workDir 'VrcClockPayload.zip'
 $manifestPath = Join-Path $sourceDir 'app.manifest'
-$version = '1.0.0'
+$version = '1.1.0'
 $setupPath = Join-Path $distDir ('VRClocus_Setup_' + $version + '.exe')
 
 if (-not (Test-Path -LiteralPath (Join-Path $guiRelease 'VRClocus.exe'))) {
@@ -20,6 +20,8 @@ $floatSource = Join-Path $root 'floating\FloatingCard.cs'
 $floatExe = Join-Path $guiRelease 'VRClocusFloat.exe'
 $locationSource = Join-Path $root 'location\VRClocusLocation.cs'
 $locationExe = Join-Path $guiRelease 'VRClocusLocation.exe'
+$fileDialogSource = Join-Path $root 'filedialog\FileDialog.cs'
+$fileDialogExe = Join-Path $guiRelease 'VRClocusFileDialog.exe'
 
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) {
@@ -63,6 +65,13 @@ $locationRefs = $refs + $extraLocationRefs
     ('/out:' + $locationExe) `
     $locationSource
 if ($LASTEXITCODE -ne 0) { throw 'Location helper compilation failed.' }
+
+# 0c. Compile the native Save/Open file dialog helper for settings backup.
+& $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 `
+    $refs `
+    ('/out:' + $fileDialogExe) `
+    $fileDialogSource
+if ($LASTEXITCODE -ne 0) { throw 'File dialog helper compilation failed.' }
 
 if (Test-Path -LiteralPath $workDir) {
     Remove-Item -LiteralPath $workDir -Recurse -Force
