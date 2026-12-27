@@ -9,11 +9,15 @@ $workDir = Join-Path $root 'build\installer'
 $payloadDir = Join-Path $workDir 'payload'
 $payloadZip = Join-Path $workDir 'VrcClockPayload.zip'
 $manifestPath = Join-Path $sourceDir 'app.manifest'
-$version = '1.1.0'
+$iconPath = Join-Path $root 'gui\windows\runner\resources\app_icon.ico'
+$version = '1.1.1'
 $setupPath = Join-Path $distDir ('VRClocus_Setup_' + $version + '.exe')
 
 if (-not (Test-Path -LiteralPath (Join-Path $guiRelease 'VRClocus.exe'))) {
     throw 'GUI release build not found. Run "flutter build windows --release" in the gui directory first.'
+}
+if (-not (Test-Path -LiteralPath $iconPath)) {
+    throw 'Application icon app_icon.ico was not found.'
 }
 
 $floatSource = Join-Path $root 'floating\FloatingCard.cs'
@@ -40,6 +44,7 @@ $refs = @(
 # 0. Compile the independent native floating translation card next to the GUI.
 $floatRefs = $refs + @('/r:' + (Join-Path $fw 'System.Web.Extensions.dll'))
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 `
+    ('/win32icon:' + $iconPath) `
     $floatRefs `
     ('/out:' + $floatExe) `
     $floatSource
@@ -61,6 +66,7 @@ $extraLocationRefs = @(
 ) | ForEach-Object { '/r:' + $_ }
 $locationRefs = $refs + $extraLocationRefs
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 `
+    ('/win32icon:' + $iconPath) `
     $locationRefs `
     ('/out:' + $locationExe) `
     $locationSource
@@ -68,6 +74,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Location helper compilation failed.' }
 
 # 0c. Compile the native Save/Open file dialog helper for settings backup.
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 `
+    ('/win32icon:' + $iconPath) `
     $refs `
     ('/out:' + $fileDialogExe) `
     $fileDialogSource
@@ -85,6 +92,7 @@ Copy-Item -Path (Join-Path $guiRelease '*') -Destination $payloadDir -Recurse -F
 $uninstallerPath = Join-Path $payloadDir 'uninstall.exe'
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 `
     ('/win32manifest:' + $manifestPath) `
+    ('/win32icon:' + $iconPath) `
     $refs `
     ('/out:' + $uninstallerPath) `
     (Join-Path $sourceDir 'Common.cs') `
@@ -104,6 +112,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 if (Test-Path -LiteralPath $setupPath) { Remove-Item -LiteralPath $setupPath -Force }
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 `
     ('/win32manifest:' + $manifestPath) `
+    ('/win32icon:' + $iconPath) `
     $refs `
     ('/resource:' + $payloadZip + ',' + 'VrcClockPayload.zip') `
     ('/out:' + $setupPath) `
