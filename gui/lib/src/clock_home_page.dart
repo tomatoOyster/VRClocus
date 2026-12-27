@@ -1,0 +1,5288 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart' show LengthLimitingTextInputFormatter;
+import 'package:material_ui/material_ui.dart';
+import 'package:vrc_clock/vrc_clock.dart';
+
+import 'app_settings.dart';
+import 'clock_runner.dart';
+import 'design.dart';
+import 'external_links.dart';
+import 'floating_bridge.dart';
+import 'hardware_runner.dart';
+import 'hardware_sampler.dart';
+import 'location_runner.dart';
+import 'location_sampler.dart';
+import 'network_runner.dart';
+import 'network_sampler.dart';
+import 'time_zone_picker_dialog.dart';
+import 'translation_dialog.dart';
+import 'translation_service.dart';
+
+enum _FeatureMode { clock, hardware, network, translation, location, about }
+
+enum _HardwareField {
+  names,
+  cpu,
+  cpuFrequency,
+  temperature,
+  gpu,
+  vram,
+  memory,
+  disk,
+  memoryDetail,
+  diskDetail,
+  threads,
+  uptime,
+  multiline,
+}
+
+enum _NetworkField { status, ping, download, upload, ip, adapter, multiline }
+
+class ClockHomePage extends StatefulWidget {
+  const ClockHomePage({
+    super.key,
+    this.runner,
+    this.hardwareRunner,
+    this.hardwareSource,
+    this.networkRunner,
+    this.networkSource,
+    this.locationRunner,
+    this.locationSource,
+    this.locationOscSender,
+    this.openExternalLink,
+    this.copyToClipboard,
+    this.translationService,
+    this.translationOscSender,
+    this.enableFloatingBridge = true,
+    this.settingsStore,
+  });
+
+  final ClockRunner? runner;
+  final HardwareRunner? hardwareRunner;
+  final HardwareSource? hardwareSource;
+  final NetworkRunner? networkRunner;
+  final NetworkSource? networkSource;
+  final LocationRunner? locationRunner;
+  final LocationSource? locationSource;
+  final MessageSender? locationOscSender;
+  final ExternalLinkOpener? openExternalLink;
+  final Future<void> Function(String text)? copyToClipboard;
+  final TranslationService? translationService;
+  final MessageSender? translationOscSender;
+  final bool enableFloatingBridge;
+  final SettingsStore? settingsStore;
+
+  @override
+  State<ClockHomePage> createState() => _ClockHomePageState();
+}
+
+class _ClockHomePageState extends State<ClockHomePage> {
+  late final SettingsStore _settingsStore;
+  late final ClockRunner _runner;
+  late final bool _ownsRunner;
+  late final HardwareRunner _hardwareRunner;
+  late final bool _ownsHardwareRunner;
+  late final HardwareSource _hardwareSource;
+  late final NetworkRunner _networkRunner;
+  late final bool _ownsNetworkRunner;
+  late final NetworkSource _networkSource;
+  late final LocationRunner _locationRunner;
+  late final bool _ownsLocationRunner;
+  late final LocationSource _locationSource;
+  late final TranslationService _translationService;
+  late final Listenable _listenables;
+  late final TextEditingController _intervalController;
+  late final TextEditingController _hardwareIntervalController;
+  late final TextEditingController _hardwarePrefixController;
+  late final TextEditingController _hardwareSuffixController;
+  late final TextEditingController _networkIntervalController;
+  late final TextEditingController _networkPrefixController;
+  late final TextEditingController _networkSuffixController;
+  late final TextEditingController _networkPingTargetController;
+  late final TextEditingController _locationIntervalController;
+  late final TextEditingController _locationPrefixController;
+  late final TextEditingController _locationSuffixController;
+  late final TextEditingController _locationManualLatitudeController;
+  late final TextEditingController _locationManualLongitudeController;
+  late final TextEditingController _translationBaiduAppIdController;
+  late final TextEditingController _translationBaiduSecretController;
+  late final Map<TranslationProvider, TextEditingController>
+  _translationKeyControllers;
+  late final Map<TranslationProvider, TextEditingController>
+  _translationUrlControllers;
+  late final Map<TranslationProvider, TextEditingController>
+  _translationModelControllers;
+  late final TextEditingController _hostController;
+  late final TextEditingController _portController;
+  Timer? _previewTimer;
+  Timer? _translationModelsDebounce;
+  int _translationModelsRequestId = 0;
+  List<String> _translationModels = const <String>[];
+  bool _translationModelsLoading = false;
+  String? _translationModelsError;
+  bool _suppressTranslationModelFetch = false;
+  FloatingBridge? _floatingBridge;
+
+  _FeatureMode _mode = _FeatureMode.clock;
+  ClockTimeZone _timeZone = ClockTimeZone.parse('UTC+8');
+  ClockPrecision _precision = ClockPrecision.second;
+  String _intervalUnit = 's';
+  String _hardwareIntervalUnit = 's';
+  String _networkIntervalUnit = 's';
+  String _locationIntervalUnit = 's';
+  LocationFormat _locationFormat = LocationFormat.hemisphere;
+  int _locationDecimals = 4;
+  bool _locationShowAccuracy = true;
+  bool _locationMultiline = false;
+  bool _locationUseManual = false;
+  String? _intervalError;
+  String? _hardwareIntervalError;
+  String? _networkIntervalError;
+  String? _networkTargetError;
+  String? _locationIntervalError;
+  String? _locationManualError;
+  String? _oscError;
+  bool _showDate = true;
+  bool _showUtc = true;
+  bool _hardwareShowNames = true;
+  bool _hardwareShowCpu = true;
+  bool _hardwareShowCpuFrequency = true;
+  bool _hardwareShowTemperature = true;
+  bool _hardwareShowGpu = true;
+  bool _hardwareShowVram = true;
+  bool _hardwareShowMemory = true;
+  bool _hardwareShowDisk = true;
+  bool _hardwareShowMemoryDetail = true;
+  bool _hardwareShowDiskDetail = true;
+  bool _hardwareShowThreads = false;
+  bool _hardwareShowUptime = false;
+  bool _hardwareMultiline = true;
+  bool _networkShowStatus = true;
+  bool _networkShowPing = true;
+  bool _networkShowDownload = true;
+  bool _networkShowUpload = true;
+  bool _networkShowIp = true;
+  bool _networkShowAdapter = true;
+  bool _networkMultiline = true;
+  TranslationProvider _translationProvider = TranslationProvider.google;
+  TranslationTarget _translationTarget = TranslationTarget.english;
+  HardwareSnapshot? _hardwareSnapshot;
+  String? _hardwareSourceError;
+  NetworkSnapshot? _networkSnapshot;
+  String? _networkSourceError;
+  bool _networkSampling = false;
+  LocationSnapshot? _locationSnapshot;
+  String? _locationSourceError;
+  bool _locationReading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _settingsStore = widget.settingsStore ?? FileSettingsStore();
+    final stored = _settingsStore.load();
+    _mode = switch (stored.mode) {
+      'hardware' => _FeatureMode.hardware,
+      'network' => _FeatureMode.network,
+      'translation' => _FeatureMode.translation,
+      'location' => _FeatureMode.location,
+      'about' => _FeatureMode.about,
+      _ => _FeatureMode.clock,
+    };
+    _timeZone = _parseStoredTimeZone(stored.timeZone);
+    _precision = _parseStoredPrecision(stored.precision);
+    _showDate = stored.showDate;
+    _showUtc = stored.showUtc;
+    _intervalUnit = stored.clockIntervalUnit;
+    _hardwareIntervalUnit = stored.hardwareIntervalUnit;
+    _hardwareShowNames = stored.hardwareShowNames;
+    _hardwareShowCpu = stored.hardwareShowCpu;
+    _hardwareShowCpuFrequency = stored.hardwareShowCpuFrequency;
+    _hardwareShowTemperature = stored.hardwareShowTemperature;
+    _hardwareShowGpu = stored.hardwareShowGpu;
+    _hardwareShowVram = stored.hardwareShowVram;
+    _hardwareShowMemory = stored.hardwareShowMemory;
+    _hardwareShowDisk = stored.hardwareShowDisk;
+    _hardwareShowMemoryDetail = stored.hardwareShowMemoryDetail;
+    _hardwareShowDiskDetail = stored.hardwareShowDiskDetail;
+    _hardwareShowThreads = stored.hardwareShowThreads;
+    _hardwareShowUptime = stored.hardwareShowUptime;
+    _hardwareMultiline = stored.hardwareMultiline;
+    _networkIntervalUnit = stored.networkIntervalUnit;
+    _networkShowStatus = stored.networkShowStatus;
+    _networkShowPing = stored.networkShowPing;
+    _networkShowDownload = stored.networkShowDownload;
+    _networkShowUpload = stored.networkShowUpload;
+    _networkShowIp = stored.networkShowIp;
+    _networkShowAdapter = stored.networkShowAdapter;
+    _networkMultiline = stored.networkMultiline;
+    _locationIntervalUnit = stored.locationIntervalUnit;
+    _locationFormat = locationFormatFromId(stored.locationFormat);
+    _locationDecimals = stored.locationDecimals;
+    _locationShowAccuracy = stored.locationShowAccuracy;
+    _locationMultiline = stored.locationMultiline;
+    _locationUseManual = stored.locationUseManual;
+    _translationProvider = translationProviderFromId(
+      stored.translationProvider,
+    );
+    _translationTarget = translationTargetFromId(stored.translationTarget);
+    _ownsRunner = widget.runner == null;
+    _runner = widget.runner ?? ClockRunner();
+    _hardwareSource = widget.hardwareSource ?? WindowsHardwareSource();
+    _ownsHardwareRunner = widget.hardwareRunner == null;
+    _hardwareRunner =
+        widget.hardwareRunner ??
+        HardwareRunner(messageBuilder: _hardwareMessageFor);
+    _networkSource = widget.networkSource ?? WindowsNetworkSource();
+    _ownsNetworkRunner = widget.networkRunner == null;
+    _networkRunner =
+        widget.networkRunner ??
+        NetworkRunner(messageBuilder: _networkMessageFor);
+    _locationSource = widget.locationSource ?? WindowsLocationSource();
+    _ownsLocationRunner = widget.locationRunner == null;
+    _locationRunner =
+        widget.locationRunner ??
+        LocationRunner(
+          messageBuilder: _locationMessageFor,
+          sendMessage: widget.locationOscSender,
+        );
+    _translationService = widget.translationService ?? TranslationService();
+    _listenables = Listenable.merge(<Listenable>[
+      _runner,
+      _hardwareRunner,
+      _networkRunner,
+      _locationRunner,
+    ]);
+    _intervalController = TextEditingController(text: stored.clockIntervalValue)
+      ..addListener(_onIntervalChanged);
+    _hardwareIntervalController = TextEditingController(
+      text: stored.hardwareIntervalValue,
+    )..addListener(_onHardwareIntervalChanged);
+    _hardwarePrefixController = TextEditingController(
+      text: stored.hardwarePrefix,
+    )..addListener(_onHardwareAffixChanged);
+    _hardwareSuffixController = TextEditingController(
+      text: stored.hardwareSuffix,
+    )..addListener(_onHardwareAffixChanged);
+    _networkIntervalController = TextEditingController(
+      text: stored.networkIntervalValue,
+    )..addListener(_onNetworkIntervalChanged);
+    _networkPrefixController = TextEditingController(text: stored.networkPrefix)
+      ..addListener(_onNetworkAffixChanged);
+    _networkSuffixController = TextEditingController(text: stored.networkSuffix)
+      ..addListener(_onNetworkAffixChanged);
+    _networkPingTargetController = TextEditingController(
+      text: stored.networkPingTarget,
+    )..addListener(_onNetworkTargetChanged);
+    _locationIntervalController = TextEditingController(
+      text: stored.locationIntervalValue,
+    )..addListener(_onLocationIntervalChanged);
+    _locationPrefixController = TextEditingController(
+      text: stored.locationPrefix,
+    )..addListener(_onLocationAffixChanged);
+    _locationSuffixController = TextEditingController(
+      text: stored.locationSuffix,
+    )..addListener(_onLocationAffixChanged);
+    _locationManualLatitudeController = TextEditingController(
+      text: stored.locationManualLatitude,
+    )..addListener(_onLocationManualChanged);
+    _locationManualLongitudeController = TextEditingController(
+      text: stored.locationManualLongitude,
+    )..addListener(_onLocationManualChanged);
+    TextEditingController translationController(String text) {
+      return TextEditingController(text: text)
+        ..addListener(_onTranslationSettingsChanged);
+    }
+
+    _translationBaiduAppIdController = translationController(
+      stored.translationBaiduAppId,
+    );
+    _translationBaiduSecretController = translationController(
+      stored.translationBaiduSecret,
+    );
+    _translationKeyControllers = <TranslationProvider, TextEditingController>{
+      TranslationProvider.openai: translationController(
+        stored.translationOpenaiKey,
+      ),
+      TranslationProvider.deepseek: translationController(
+        stored.translationDeepseekKey,
+      ),
+      TranslationProvider.minimax: translationController(
+        stored.translationMinimaxKey,
+      ),
+      TranslationProvider.other: translationController(
+        stored.translationOtherKey,
+      ),
+    };
+    _translationUrlControllers = <TranslationProvider, TextEditingController>{
+      TranslationProvider.openai: translationController(
+        stored.translationOpenaiUrl,
+      ),
+      TranslationProvider.deepseek: translationController(
+        stored.translationDeepseekUrl,
+      ),
+      TranslationProvider.minimax: translationController(
+        stored.translationMinimaxUrl,
+      ),
+      TranslationProvider.other: translationController(
+        stored.translationOtherUrl,
+      ),
+    };
+    _translationModelControllers = <TranslationProvider, TextEditingController>{
+      TranslationProvider.openai: translationController(
+        stored.translationOpenaiModel,
+      ),
+      TranslationProvider.deepseek: translationController(
+        stored.translationDeepseekModel,
+      ),
+      TranslationProvider.minimax: translationController(
+        stored.translationMinimaxModel,
+      ),
+      TranslationProvider.other: translationController(
+        stored.translationOtherModel,
+      ),
+    };
+    _hostController = TextEditingController(text: stored.host)
+      ..addListener(_onOscChanged);
+    _portController = TextEditingController(text: stored.port)
+      ..addListener(_onOscChanged);
+    _intervalError = _checkInterval();
+    _hardwareIntervalError = _checkHardwareInterval();
+    _networkIntervalError = _checkNetworkInterval();
+    _networkTargetError = _checkNetworkTarget();
+    _locationIntervalError = _checkLocationInterval();
+    _locationManualError = _checkLocationManual();
+    _oscError = _checkOsc();
+    _refreshHardwareSnapshot();
+    if (_mode == _FeatureMode.network) {
+      unawaited(_refreshNetworkSnapshot());
+    }
+    if (_translationProvider.isAi) {
+      _scheduleTranslationModelFetch(immediate: true);
+    }
+    _previewTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) {
+        return;
+      }
+      if (_mode == _FeatureMode.hardware || _hardwareRunner.isRunning) {
+        _refreshHardwareSnapshot();
+      }
+      if (_mode == _FeatureMode.network || _networkRunner.isRunning) {
+        unawaited(_refreshNetworkSnapshot());
+      }
+      setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _previewTimer?.cancel();
+    _translationModelsDebounce?.cancel();
+    _floatingBridge?.stop();
+    _intervalController.dispose();
+    _hardwareIntervalController.dispose();
+    _hardwarePrefixController.dispose();
+    _hardwareSuffixController.dispose();
+    _networkIntervalController.dispose();
+    _networkPrefixController.dispose();
+    _networkSuffixController.dispose();
+    _networkPingTargetController.dispose();
+    _locationIntervalController.dispose();
+    _locationPrefixController.dispose();
+    _locationSuffixController.dispose();
+    _locationManualLatitudeController.dispose();
+    _locationManualLongitudeController.dispose();
+    _translationBaiduAppIdController.dispose();
+    _translationBaiduSecretController.dispose();
+    for (final controller in _translationKeyControllers.values) {
+      controller.dispose();
+    }
+    for (final controller in _translationUrlControllers.values) {
+      controller.dispose();
+    }
+    for (final controller in _translationModelControllers.values) {
+      controller.dispose();
+    }
+    _hostController.dispose();
+    _portController.dispose();
+    if (_ownsRunner) {
+      _runner.dispose();
+    }
+    if (_ownsHardwareRunner) {
+      _hardwareRunner.dispose();
+    }
+    if (_ownsNetworkRunner) {
+      _networkRunner.dispose();
+    }
+    if (_ownsLocationRunner) {
+      _locationRunner.dispose();
+    }
+    _hardwareSource.dispose();
+    _networkSource.dispose();
+    _locationSource.dispose();
+    super.dispose();
+  }
+
+  bool get _effectiveShowDate =>
+      _precision == ClockPrecision.date ? true : _showDate;
+
+  bool get _effectiveShowUtc =>
+      _precision == ClockPrecision.date ? false : _showUtc;
+
+  bool get _hasInputErrors => _intervalError != null || _oscError != null;
+
+  bool get _anyRunning =>
+      _runner.isRunning ||
+      _hardwareRunner.isRunning ||
+      _networkRunner.isRunning ||
+      _locationRunner.isRunning;
+
+  bool get _hardwareHasContent =>
+      _hardwareShowNames ||
+      _hardwareShowCpu ||
+      _hardwareShowCpuFrequency ||
+      _hardwareShowTemperature ||
+      _hardwareShowGpu ||
+      _hardwareShowVram ||
+      _hardwareShowMemory ||
+      _hardwareShowDisk ||
+      _hardwareShowThreads ||
+      _hardwareShowUptime;
+
+  void _onIntervalChanged() {
+    final error = _checkInterval();
+    if (error != _intervalError) {
+      setState(() => _intervalError = error);
+    }
+    _runner.clearError();
+    _saveSettings();
+  }
+
+  void _onOscChanged() {
+    final error = _checkOsc();
+    if (error != _oscError) {
+      setState(() => _oscError = error);
+    }
+    _runner.clearError();
+    _hardwareRunner.clearError();
+    _networkRunner.clearError();
+    _saveSettings();
+  }
+
+  String? _checkInterval() {
+    final raw = _intervalController.text.trim();
+    if (raw.isEmpty) {
+      return '请输入刷新间隔';
+    }
+    final amount = int.tryParse(raw);
+    if (amount == null || amount <= 0) {
+      return '刷新间隔必须是大于 0 的整数';
+    }
+    try {
+      parseRefreshInterval('$amount$_intervalUnit');
+      return null;
+    } on FormatException {
+      return '刷新间隔不能超过 365 天';
+    }
+  }
+
+  String? _checkOsc() {
+    if (_hostController.text.trim().isEmpty) {
+      return '请输入 VRChat 的 OSC 地址';
+    }
+    final port = int.tryParse(_portController.text.trim());
+    if (port == null || port < 1 || port > 65535) {
+      return '端口必须是 1–65535 之间的整数';
+    }
+    return null;
+  }
+
+  ClockRunConfig? _tryBuildConfig() {
+    if (_hasInputErrors) {
+      return null;
+    }
+    try {
+      return ClockRunConfig(
+        interval: parseRefreshInterval(
+          '${_intervalController.text.trim()}$_intervalUnit',
+        ),
+        timeZone: _timeZone,
+        showDate: _effectiveShowDate,
+        showUtc: _effectiveShowUtc,
+        precision: _precision,
+        host: _hostController.text.trim(),
+        port: int.parse(_portController.text.trim()),
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+
+  void _setIntervalUnit(String? value) {
+    if (value == null || _runner.isRunning) {
+      return;
+    }
+    setState(() {
+      _intervalUnit = value;
+      _intervalError = _checkInterval();
+    });
+    _runner.clearError();
+    _saveSettings();
+  }
+
+  Future<void> _pickTimeZone() async {
+    if (_runner.isRunning) {
+      return;
+    }
+    final selected = await showDialog<ClockTimeZone>(
+      context: context,
+      builder: (context) => TimeZonePickerDialog(current: _timeZone),
+    );
+    if (selected != null && mounted) {
+      setState(() => _timeZone = selected);
+      _runner.clearError();
+      _saveSettings();
+    }
+  }
+
+  void _setPrecision(Set<ClockPrecision> selection) {
+    if (_runner.isRunning || selection.isEmpty) {
+      return;
+    }
+    setState(() => _precision = selection.first);
+    _runner.clearError();
+    _saveSettings();
+  }
+
+  void _setShowDate(bool value) {
+    if (_runner.isRunning) {
+      return;
+    }
+    setState(() => _showDate = value);
+    _runner.clearError();
+    _saveSettings();
+  }
+
+  void _setShowUtc(bool value) {
+    if (_runner.isRunning) {
+      return;
+    }
+    setState(() => _showUtc = value);
+    _runner.clearError();
+    _saveSettings();
+  }
+
+  void _handleStartStop() {
+    if (_runner.isRunning) {
+      _runner.stop();
+      return;
+    }
+    final config = _tryBuildConfig();
+    if (config != null) {
+      if (_hardwareRunner.isRunning) {
+        _hardwareRunner.stop();
+      }
+      if (_networkRunner.isRunning) {
+        _networkRunner.stop();
+      }
+      if (_locationRunner.isRunning) {
+        _locationRunner.stop();
+      }
+      _runner.start(config);
+    }
+  }
+
+  Future<void> _handleSendOnce() async {
+    final config = _tryBuildConfig();
+    if (config != null) {
+      await _runner.sendOnce(config);
+    }
+  }
+
+  void _refreshHardwareSnapshot() {
+    try {
+      _hardwareSnapshot = _hardwareSource.sample();
+      _hardwareSourceError = null;
+    } on Object catch (error) {
+      _hardwareSourceError = error.toString();
+    }
+  }
+
+  String _hardwareMessageFor(HardwareRunConfig config) {
+    final snapshot = _hardwareSnapshot;
+    if (snapshot == null) {
+      return '';
+    }
+    return buildHardwareMessage(snapshot, config.options);
+  }
+
+  void _onHardwareIntervalChanged() {
+    final error = _checkHardwareInterval();
+    if (error != _hardwareIntervalError) {
+      setState(() => _hardwareIntervalError = error);
+    }
+    _hardwareRunner.clearError();
+    _saveSettings();
+  }
+
+  String? _checkHardwareInterval() {
+    final raw = _hardwareIntervalController.text.trim();
+    if (raw.isEmpty) {
+      return '请输入刷新间隔';
+    }
+    final amount = int.tryParse(raw);
+    if (amount == null || amount <= 0) {
+      return '刷新间隔必须是大于 0 的整数';
+    }
+    try {
+      parseRefreshInterval('$amount$_hardwareIntervalUnit');
+      return null;
+    } on FormatException {
+      return '刷新间隔不能超过 365 天';
+    }
+  }
+
+  void _setHardwareIntervalUnit(String? value) {
+    if (value == null || _hardwareRunner.isRunning) {
+      return;
+    }
+    setState(() {
+      _hardwareIntervalUnit = value;
+      _hardwareIntervalError = _checkHardwareInterval();
+    });
+    _hardwareRunner.clearError();
+    _saveSettings();
+  }
+
+  void _toggleHardwareField(_HardwareField field) {
+    if (_hardwareRunner.isRunning) {
+      return;
+    }
+    setState(() {
+      switch (field) {
+        case _HardwareField.names:
+          _hardwareShowNames = !_hardwareShowNames;
+        case _HardwareField.cpu:
+          _hardwareShowCpu = !_hardwareShowCpu;
+        case _HardwareField.cpuFrequency:
+          _hardwareShowCpuFrequency = !_hardwareShowCpuFrequency;
+        case _HardwareField.temperature:
+          _hardwareShowTemperature = !_hardwareShowTemperature;
+        case _HardwareField.gpu:
+          _hardwareShowGpu = !_hardwareShowGpu;
+        case _HardwareField.vram:
+          _hardwareShowVram = !_hardwareShowVram;
+        case _HardwareField.memory:
+          _hardwareShowMemory = !_hardwareShowMemory;
+        case _HardwareField.disk:
+          _hardwareShowDisk = !_hardwareShowDisk;
+        case _HardwareField.memoryDetail:
+          _hardwareShowMemoryDetail = !_hardwareShowMemoryDetail;
+        case _HardwareField.diskDetail:
+          _hardwareShowDiskDetail = !_hardwareShowDiskDetail;
+        case _HardwareField.threads:
+          _hardwareShowThreads = !_hardwareShowThreads;
+        case _HardwareField.uptime:
+          _hardwareShowUptime = !_hardwareShowUptime;
+        case _HardwareField.multiline:
+          _hardwareMultiline = !_hardwareMultiline;
+      }
+    });
+    _hardwareRunner.clearError();
+    _saveSettings();
+  }
+
+  void _onHardwareAffixChanged() {
+    if (_hardwareRunner.isRunning) {
+      return;
+    }
+    setState(() {});
+    _hardwareRunner.clearError();
+    _saveSettings();
+  }
+
+  HardwareRunConfig? _tryBuildHardwareConfig() {
+    if (_hardwareIntervalError != null ||
+        _oscError != null ||
+        !_hardwareHasContent ||
+        _hardwareSnapshot == null) {
+      return null;
+    }
+    try {
+      return HardwareRunConfig(
+        interval: parseRefreshInterval(
+          '${_hardwareIntervalController.text.trim()}$_hardwareIntervalUnit',
+        ),
+        host: _hostController.text.trim(),
+        port: int.parse(_portController.text.trim()),
+        options: HardwareDisplayOptions(
+          showNames: _hardwareShowNames,
+          showCpu: _hardwareShowCpu,
+          showCpuFrequency: _hardwareShowCpuFrequency,
+          showTemperature: _hardwareShowTemperature,
+          showGpu: _hardwareShowGpu,
+          showVram: _hardwareShowVram,
+          showMemory: _hardwareShowMemory,
+          showDisk: _hardwareShowDisk,
+          showMemoryDetail: _hardwareShowMemoryDetail,
+          showDiskDetail: _hardwareShowDiskDetail,
+          showThreads: _hardwareShowThreads,
+          showUptime: _hardwareShowUptime,
+          multiline: _hardwareMultiline,
+          prefix: _hardwarePrefixController.text,
+          suffix: _hardwareSuffixController.text,
+        ),
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+
+  void _handleHardwareStartStop() {
+    if (_hardwareRunner.isRunning) {
+      _hardwareRunner.stop();
+      return;
+    }
+    _refreshHardwareSnapshot();
+    final config = _tryBuildHardwareConfig();
+    if (config == null) {
+      return;
+    }
+    if (_runner.isRunning) {
+      _runner.stop();
+    }
+    if (_networkRunner.isRunning) {
+      _networkRunner.stop();
+    }
+    if (_locationRunner.isRunning) {
+      _locationRunner.stop();
+    }
+    _hardwareRunner.start(config);
+  }
+
+  Future<void> _handleHardwareSendOnce() async {
+    _refreshHardwareSnapshot();
+    final config = _tryBuildHardwareConfig();
+    if (config != null) {
+      await _hardwareRunner.sendOnce(config);
+    }
+  }
+
+  bool get _networkHasContent =>
+      _networkShowStatus ||
+      _networkShowPing ||
+      _networkShowDownload ||
+      _networkShowUpload ||
+      _networkShowIp ||
+      _networkShowAdapter;
+
+  Future<void> _refreshNetworkSnapshot() async {
+    if (_networkSampling || _networkTargetError != null) {
+      return;
+    }
+    _networkSampling = true;
+    try {
+      final snapshot = await _networkSource.sample(
+        _networkPingTargetController.text.trim(),
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _networkSnapshot = snapshot;
+        _networkSourceError = null;
+      });
+    } on Object catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _networkSourceError = error.toString());
+    } finally {
+      _networkSampling = false;
+    }
+  }
+
+  String _networkMessageFor(NetworkRunConfig config) {
+    final snapshot = _networkSnapshot;
+    if (snapshot == null) {
+      return '';
+    }
+    return buildNetworkMessage(snapshot, config.options);
+  }
+
+  void _onNetworkIntervalChanged() {
+    final error = _checkNetworkInterval();
+    if (error != _networkIntervalError) {
+      setState(() => _networkIntervalError = error);
+    }
+    _networkRunner.clearError();
+    _saveSettings();
+  }
+
+  String? _checkNetworkInterval() {
+    final raw = _networkIntervalController.text.trim();
+    if (raw.isEmpty) {
+      return '请输入刷新间隔';
+    }
+    final amount = int.tryParse(raw);
+    if (amount == null || amount <= 0) {
+      return '刷新间隔必须是大于 0 的整数';
+    }
+    try {
+      parseRefreshInterval('$amount$_networkIntervalUnit');
+      return null;
+    } on FormatException {
+      return '刷新间隔不能超过 365 天';
+    }
+  }
+
+  String? _checkNetworkTarget() {
+    final raw = _networkPingTargetController.text.trim();
+    if (raw.isEmpty) {
+      return '请输入延迟检测目标';
+    }
+    if (!isValidIPv4Target(raw)) {
+      return '检测目标必须是有效的 IPv4 地址';
+    }
+    return null;
+  }
+
+  void _onNetworkTargetChanged() {
+    final error = _checkNetworkTarget();
+    if (error != _networkTargetError) {
+      setState(() => _networkTargetError = error);
+    }
+    _networkRunner.clearError();
+    _saveSettings();
+    if (error == null) {
+      unawaited(_refreshNetworkSnapshot());
+    }
+  }
+
+  void _setNetworkIntervalUnit(String? value) {
+    if (value == null || _networkRunner.isRunning) {
+      return;
+    }
+    setState(() {
+      _networkIntervalUnit = value;
+      _networkIntervalError = _checkNetworkInterval();
+    });
+    _networkRunner.clearError();
+    _saveSettings();
+  }
+
+  void _toggleNetworkField(_NetworkField field) {
+    if (_networkRunner.isRunning) {
+      return;
+    }
+    setState(() {
+      switch (field) {
+        case _NetworkField.status:
+          _networkShowStatus = !_networkShowStatus;
+        case _NetworkField.ping:
+          _networkShowPing = !_networkShowPing;
+        case _NetworkField.download:
+          _networkShowDownload = !_networkShowDownload;
+        case _NetworkField.upload:
+          _networkShowUpload = !_networkShowUpload;
+        case _NetworkField.ip:
+          _networkShowIp = !_networkShowIp;
+        case _NetworkField.adapter:
+          _networkShowAdapter = !_networkShowAdapter;
+        case _NetworkField.multiline:
+          _networkMultiline = !_networkMultiline;
+      }
+    });
+    _networkRunner.clearError();
+    _saveSettings();
+  }
+
+  void _onNetworkAffixChanged() {
+    if (_networkRunner.isRunning) {
+      return;
+    }
+    setState(() {});
+    _networkRunner.clearError();
+    _saveSettings();
+  }
+
+  NetworkRunConfig? _tryBuildNetworkConfig() {
+    if (_networkIntervalError != null ||
+        _networkTargetError != null ||
+        _oscError != null ||
+        !_networkHasContent ||
+        _networkSnapshot == null) {
+      return null;
+    }
+    try {
+      return NetworkRunConfig(
+        interval: parseRefreshInterval(
+          '${_networkIntervalController.text.trim()}$_networkIntervalUnit',
+        ),
+        host: _hostController.text.trim(),
+        port: int.parse(_portController.text.trim()),
+        options: NetworkDisplayOptions(
+          showStatus: _networkShowStatus,
+          showPing: _networkShowPing,
+          showDownload: _networkShowDownload,
+          showUpload: _networkShowUpload,
+          showIp: _networkShowIp,
+          showAdapter: _networkShowAdapter,
+          multiline: _networkMultiline,
+          prefix: _networkPrefixController.text,
+          suffix: _networkSuffixController.text,
+        ),
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+
+  void _handleNetworkStartStop() {
+    if (_networkRunner.isRunning) {
+      _networkRunner.stop();
+      return;
+    }
+    final config = _tryBuildNetworkConfig();
+    if (config == null || _networkMessageFor(config).isEmpty) {
+      return;
+    }
+    if (_runner.isRunning) {
+      _runner.stop();
+    }
+    if (_hardwareRunner.isRunning) {
+      _hardwareRunner.stop();
+    }
+    if (_locationRunner.isRunning) {
+      _locationRunner.stop();
+    }
+    _networkRunner.start(config);
+    unawaited(_refreshNetworkSnapshot());
+  }
+
+  Future<void> _handleNetworkSendOnce() async {
+    final config = _tryBuildNetworkConfig();
+    if (config != null) {
+      unawaited(_refreshNetworkSnapshot());
+      await _networkRunner.sendOnce(config);
+    }
+  }
+
+  String? _checkLocationInterval() {
+    final raw = _locationIntervalController.text.trim();
+    if (raw.isEmpty) {
+      return '请输入刷新间隔';
+    }
+    final amount = int.tryParse(raw);
+    if (amount == null || amount <= 0) {
+      return '刷新间隔必须是大于 0 的整数';
+    }
+    try {
+      parseRefreshInterval('$amount$_locationIntervalUnit');
+      return null;
+    } on FormatException {
+      return '刷新间隔不能超过 365 天';
+    }
+  }
+
+  void _onLocationIntervalChanged() {
+    final error = _checkLocationInterval();
+    if (error != _locationIntervalError) {
+      setState(() => _locationIntervalError = error);
+    }
+    _locationRunner.clearError();
+    _saveSettings();
+  }
+
+  void _setLocationIntervalUnit(String? value) {
+    if (value == null || _locationRunner.isRunning) {
+      return;
+    }
+    setState(() {
+      _locationIntervalUnit = value;
+      _locationIntervalError = _checkLocationInterval();
+    });
+    _locationRunner.clearError();
+    _saveSettings();
+  }
+
+  void _onLocationAffixChanged() {
+    if (_locationRunner.isRunning) {
+      return;
+    }
+    setState(() {});
+    _locationRunner.clearError();
+    _saveSettings();
+  }
+
+  String? _checkLocationManual() {
+    if (!_locationUseManual) {
+      return null;
+    }
+    final latitude = double.tryParse(
+      _locationManualLatitudeController.text.trim(),
+    );
+    final longitude = double.tryParse(
+      _locationManualLongitudeController.text.trim(),
+    );
+    if (latitude == null || longitude == null) {
+      return '请输入有效的纬度（-90～90）和经度（-180～180）。';
+    }
+    if (latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180) {
+      return '纬度必须在 -90～90 之间，经度必须在 -180～180 之间。';
+    }
+    return null;
+  }
+
+  void _onLocationManualChanged() {
+    if (_locationRunner.isRunning || _locationReading) {
+      return;
+    }
+    final error = _checkLocationManual();
+    if (error != _locationManualError) {
+      setState(() => _locationManualError = error);
+    }
+    _locationRunner.clearError();
+    _saveSettings();
+  }
+
+  void _setLocationSourceManual(bool manual) {
+    if (_locationRunner.isRunning || _locationReading) {
+      return;
+    }
+    setState(() {
+      _locationUseManual = manual;
+      _locationManualError = _checkLocationManual();
+      _locationSnapshot = null;
+      _locationSourceError = null;
+    });
+    _locationRunner.clearError();
+    _saveSettings();
+  }
+
+  void _setLocationFormat(LocationFormat? value) {
+    if (value == null || _locationRunner.isRunning) {
+      return;
+    }
+    setState(() => _locationFormat = value);
+    _locationRunner.clearError();
+    _saveSettings();
+  }
+
+  void _setLocationDecimals(int? value) {
+    if (value == null || _locationRunner.isRunning) {
+      return;
+    }
+    setState(() => _locationDecimals = value);
+    _locationRunner.clearError();
+    _saveSettings();
+  }
+
+  void _toggleLocationAccuracy() {
+    if (_locationRunner.isRunning) {
+      return;
+    }
+    setState(() => _locationShowAccuracy = !_locationShowAccuracy);
+    _locationRunner.clearError();
+    _saveSettings();
+  }
+
+  void _toggleLocationMultiline() {
+    if (_locationRunner.isRunning) {
+      return;
+    }
+    setState(() => _locationMultiline = !_locationMultiline);
+    _locationRunner.clearError();
+    _saveSettings();
+  }
+
+  LocationDisplayOptions _locationDisplayOptions() {
+    return LocationDisplayOptions(
+      decimalPlaces: _locationDecimals,
+      format: _locationFormat,
+      showAccuracy: _locationShowAccuracy,
+      multiline: _locationMultiline,
+      prefix: _locationPrefixController.text,
+      suffix: _locationSuffixController.text,
+    );
+  }
+
+  LocationSnapshot _manualLocationSnapshot() {
+    final error = _checkLocationManual();
+    if (error != null) {
+      throw LocationException(error);
+    }
+    return LocationSnapshot(
+      latitude: double.parse(_locationManualLatitudeController.text.trim()),
+      longitude: double.parse(_locationManualLongitudeController.text.trim()),
+      capturedAt: DateTime.now(),
+      positionSource: 'manual',
+    );
+  }
+
+  Future<LocationSnapshot?> _readLocation() async {
+    if (_locationReading) {
+      return _locationSnapshot;
+    }
+    if (mounted) {
+      setState(() {
+        _locationReading = true;
+        _locationSourceError = null;
+      });
+    }
+    try {
+      final snapshot = _locationUseManual
+          ? _manualLocationSnapshot()
+          : await _locationSource.read();
+      if (!mounted) {
+        return snapshot;
+      }
+      setState(() {
+        _locationSnapshot = snapshot;
+        _locationReading = false;
+        _locationSourceError = null;
+      });
+      return snapshot;
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _locationReading = false;
+          _locationSourceError = error.toString();
+        });
+      }
+      return null;
+    }
+  }
+
+  Future<void> _handleLocationRead() async {
+    await _readLocation();
+  }
+
+  Future<String> _locationMessageFor(LocationRunConfig config) async {
+    final snapshot = await _readLocation();
+    if (snapshot == null) {
+      return '';
+    }
+    return buildLocationMessage(snapshot, config.options);
+  }
+
+  LocationRunConfig? _tryBuildLocationConfig() {
+    if (_locationIntervalError != null ||
+        _oscError != null ||
+        (_locationUseManual && _locationManualError != null)) {
+      return null;
+    }
+    try {
+      return LocationRunConfig(
+        interval: parseRefreshInterval(
+          '${_locationIntervalController.text.trim()}$_locationIntervalUnit',
+        ),
+        host: _hostController.text.trim(),
+        port: int.parse(_portController.text.trim()),
+        options: _locationDisplayOptions(),
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+
+  void _handleLocationStartStop() {
+    if (_locationRunner.isRunning) {
+      _locationRunner.stop();
+      return;
+    }
+    final config = _tryBuildLocationConfig();
+    if (config == null) {
+      return;
+    }
+    if (_runner.isRunning) {
+      _runner.stop();
+    }
+    if (_hardwareRunner.isRunning) {
+      _hardwareRunner.stop();
+    }
+    if (_networkRunner.isRunning) {
+      _networkRunner.stop();
+    }
+    _locationRunner.start(config);
+  }
+
+  Future<void> _handleLocationSendOnce() async {
+    final config = _tryBuildLocationConfig();
+    if (config != null) {
+      await _locationRunner.sendOnce(config);
+    }
+  }
+
+  void _onTranslationSettingsChanged() {
+    if (!_suppressTranslationModelFetch) {
+      _scheduleTranslationModelFetch();
+    }
+    if (mounted) {
+      setState(() {});
+    }
+    _saveSettings();
+  }
+
+  TranslationConfig _translationConfigFor(TranslationTarget target) {
+    final provider = _translationProvider;
+    return TranslationConfig(
+      provider: provider,
+      target: target,
+      baiduAppId: _translationBaiduAppIdController.text,
+      baiduSecret: _translationBaiduSecretController.text,
+      apiKey: _translationKeyControllers[provider]?.text ?? '',
+      apiUrl:
+          _translationUrlControllers[provider]?.text ?? provider.defaultApiUrl,
+      model:
+          _translationModelControllers[provider]?.text ?? provider.defaultModel,
+    );
+  }
+
+  void _selectTranslationProvider(TranslationProvider? provider) {
+    if (provider == null || provider == _translationProvider) {
+      return;
+    }
+    _translationModelsRequestId++;
+    setState(() {
+      _translationProvider = provider;
+      _translationModels = const <String>[];
+      _translationModelsLoading = false;
+      _translationModelsError = null;
+    });
+    _saveSettings();
+    if (provider.isAi) {
+      _scheduleTranslationModelFetch(immediate: true);
+    }
+  }
+
+  List<String> _fallbackTranslationModels() {
+    return switch (_translationProvider) {
+      TranslationProvider.openai => <String>[
+        'gpt-4o-mini',
+        'gpt-4o',
+        'gpt-4.1-mini',
+      ],
+      TranslationProvider.deepseek => <String>[
+        'deepseek-chat',
+        'deepseek-reasoner',
+      ],
+      TranslationProvider.minimax => <String>['MiniMax-Text-01', 'MiniMax-M1'],
+      _ => const <String>[],
+    };
+  }
+
+  List<String> _translationModelOptions() {
+    final current =
+        _translationModelControllers[_translationProvider]?.text.trim() ?? '';
+    final values = <String>{
+      ..._fallbackTranslationModels(),
+      ..._translationModels,
+      if (current.isNotEmpty) current,
+    }.toList();
+    values.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return values;
+  }
+
+  void _scheduleTranslationModelFetch({bool immediate = false}) {
+    _translationModelsDebounce?.cancel();
+    final provider = _translationProvider;
+    if (!provider.isAi) {
+      return;
+    }
+    if (immediate) {
+      unawaited(_fetchTranslationModels());
+      return;
+    }
+    _translationModelsDebounce = Timer(
+      const Duration(milliseconds: 700),
+      () => unawaited(_fetchTranslationModels()),
+    );
+  }
+
+  Future<void> _fetchTranslationModels() async {
+    final provider = _translationProvider;
+    if (!provider.isAi) {
+      return;
+    }
+    final config = _translationConfigFor(_translationTarget);
+    if (provider == TranslationProvider.other && config.apiUrl.trim().isEmpty) {
+      if (mounted) {
+        setState(() {
+          _translationModelsLoading = false;
+          _translationModelsError = null;
+        });
+      }
+      return;
+    }
+    final requestId = ++_translationModelsRequestId;
+    if (mounted) {
+      setState(() {
+        _translationModelsLoading = true;
+        _translationModelsError = null;
+      });
+    }
+    try {
+      final models = await _translationService.fetchModels(config);
+      if (!mounted ||
+          requestId != _translationModelsRequestId ||
+          provider != _translationProvider) {
+        return;
+      }
+      final current = _translationModelControllers[provider]!.text.trim();
+      setState(() {
+        _translationModels = models;
+        _translationModelsLoading = false;
+        _translationModelsError = null;
+      });
+      if (current.isEmpty) {
+        final preferred = provider.defaultModel;
+        final selection = models.contains(preferred) ? preferred : models.first;
+        _setTranslationModel(selection);
+      }
+    } on TranslationException catch (error) {
+      if (mounted && requestId == _translationModelsRequestId) {
+        setState(() {
+          _translationModelsLoading = false;
+          _translationModelsError = error.message;
+        });
+      }
+    } on Object catch (error) {
+      if (mounted && requestId == _translationModelsRequestId) {
+        setState(() {
+          _translationModelsLoading = false;
+          _translationModelsError = error.toString();
+        });
+      }
+    }
+  }
+
+  void _setTranslationModel(String value) {
+    final controller = _translationModelControllers[_translationProvider];
+    if (controller == null) {
+      return;
+    }
+    if (controller.text == value) {
+      _saveSettings();
+      return;
+    }
+    _suppressTranslationModelFetch = true;
+    try {
+      controller.text = value;
+    } finally {
+      _suppressTranslationModelFetch = false;
+    }
+  }
+
+  void _selectTranslationTarget(TranslationTarget target) {
+    if (target == _translationTarget) {
+      return;
+    }
+    setState(() => _translationTarget = target);
+    _saveSettings();
+  }
+
+  Future<void> _sendTranslatedMessage(String message) async {
+    if (_oscError != null) {
+      throw TranslationException('OSC 设置无效：$_oscError');
+    }
+    final hostText = _hostController.text.trim();
+    final port = int.tryParse(_portController.text.trim());
+    if (port == null || port < 1 || port > 65535) {
+      throw const TranslationException('OSC 端口必须在 1–65535 之间。');
+    }
+    try {
+      var address = InternetAddress.tryParse(hostText);
+      if (address == null) {
+        final addresses = await InternetAddress.lookup(hostText);
+        if (addresses.isEmpty) {
+          throw TranslationException('找不到主机 "$hostText" 对应的地址。');
+        }
+        address = addresses.firstWhere(
+          (candidate) => candidate.type == InternetAddressType.IPv4,
+          orElse: () => addresses.first,
+        );
+      }
+      final sender = widget.translationOscSender;
+      if (sender != null) {
+        await sender(address, port, message);
+      } else {
+        await VrChatChatboxClient(
+          host: address,
+          port: port,
+        ).sendChatboxMessage(message);
+      }
+    } on SocketException catch (error) {
+      throw TranslationException('OSC 发送失败：${error.message}');
+    } on ArgumentError catch (error) {
+      throw TranslationException('OSC 发送失败：${error.message ?? error}');
+    }
+  }
+
+  Future<void> _openFloatingCard() async {
+    if (!widget.enableFloatingBridge) {
+      return;
+    }
+    final bridge = _floatingBridge ??= FloatingBridge(
+      translate: (text, target) => _translationService.translate(
+        text: text,
+        config: _translationConfigFor(target),
+      ),
+      send: _sendTranslatedMessage,
+      currentTarget: () => _translationTarget,
+    );
+    await bridge.openCard();
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _openTranslationDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => TranslationDialog(
+        initialTarget: _translationTarget,
+        providerLabel: _translationProvider.label,
+        translate: (text, target) => _translationService.translate(
+          text: text,
+          config: _translationConfigFor(target),
+        ),
+        send: _sendTranslatedMessage,
+        onTargetChanged: _selectTranslationTarget,
+        onOpenSettings: () {
+          Navigator.of(dialogContext).pop();
+          _setMode(_FeatureMode.translation);
+        },
+      ),
+    );
+  }
+
+  void _setMode(_FeatureMode mode) {
+    if (_mode == mode) {
+      return;
+    }
+    setState(() {
+      _mode = mode;
+      if (mode == _FeatureMode.hardware) {
+        _refreshHardwareSnapshot();
+      }
+    });
+    if (mode == _FeatureMode.network) {
+      unawaited(_refreshNetworkSnapshot());
+    }
+    _saveSettings();
+  }
+
+  void _saveSettings() {
+    _settingsStore.save(
+      AppSettings(
+        mode: switch (_mode) {
+          _FeatureMode.clock => 'clock',
+          _FeatureMode.hardware => 'hardware',
+          _FeatureMode.network => 'network',
+          _FeatureMode.translation => 'translation',
+          _FeatureMode.location => 'location',
+          _FeatureMode.about => 'about',
+        },
+        clockIntervalValue: _intervalController.text.trim(),
+        clockIntervalUnit: _intervalUnit,
+        timeZone: _timeZone.label,
+        precision: _precision.name,
+        showDate: _showDate,
+        showUtc: _showUtc,
+        hardwareIntervalValue: _hardwareIntervalController.text.trim(),
+        hardwareIntervalUnit: _hardwareIntervalUnit,
+        hardwareShowNames: _hardwareShowNames,
+        hardwareShowCpu: _hardwareShowCpu,
+        hardwareShowCpuFrequency: _hardwareShowCpuFrequency,
+        hardwareShowTemperature: _hardwareShowTemperature,
+        hardwareShowGpu: _hardwareShowGpu,
+        hardwareShowVram: _hardwareShowVram,
+        hardwareShowMemory: _hardwareShowMemory,
+        hardwareShowDisk: _hardwareShowDisk,
+        hardwareShowMemoryDetail: _hardwareShowMemoryDetail,
+        hardwareShowDiskDetail: _hardwareShowDiskDetail,
+        hardwareShowThreads: _hardwareShowThreads,
+        hardwareShowUptime: _hardwareShowUptime,
+        hardwareMultiline: _hardwareMultiline,
+        hardwarePrefix: _hardwarePrefixController.text,
+        hardwareSuffix: _hardwareSuffixController.text,
+        networkIntervalValue: _networkIntervalController.text.trim(),
+        networkIntervalUnit: _networkIntervalUnit,
+        networkShowStatus: _networkShowStatus,
+        networkShowPing: _networkShowPing,
+        networkShowDownload: _networkShowDownload,
+        networkShowUpload: _networkShowUpload,
+        networkShowIp: _networkShowIp,
+        networkShowAdapter: _networkShowAdapter,
+        networkMultiline: _networkMultiline,
+        networkPrefix: _networkPrefixController.text,
+        networkSuffix: _networkSuffixController.text,
+        networkPingTarget: _networkPingTargetController.text.trim(),
+        locationIntervalValue: _locationIntervalController.text.trim(),
+        locationIntervalUnit: _locationIntervalUnit,
+        locationFormat: _locationFormat.name,
+        locationDecimals: _locationDecimals,
+        locationShowAccuracy: _locationShowAccuracy,
+        locationMultiline: _locationMultiline,
+        locationPrefix: _locationPrefixController.text,
+        locationSuffix: _locationSuffixController.text,
+        locationUseManual: _locationUseManual,
+        locationManualLatitude: _locationManualLatitudeController.text.trim(),
+        locationManualLongitude: _locationManualLongitudeController.text.trim(),
+        translationProvider: _translationProvider.id,
+        translationTarget: _translationTarget.id,
+        translationBaiduAppId: _translationBaiduAppIdController.text.trim(),
+        translationBaiduSecret: _translationBaiduSecretController.text.trim(),
+        translationOpenaiKey:
+            _translationKeyControllers[TranslationProvider.openai]!.text.trim(),
+        translationOpenaiUrl:
+            _translationUrlControllers[TranslationProvider.openai]!.text.trim(),
+        translationOpenaiModel:
+            _translationModelControllers[TranslationProvider.openai]!.text
+                .trim(),
+        translationDeepseekKey:
+            _translationKeyControllers[TranslationProvider.deepseek]!.text
+                .trim(),
+        translationDeepseekUrl:
+            _translationUrlControllers[TranslationProvider.deepseek]!.text
+                .trim(),
+        translationDeepseekModel:
+            _translationModelControllers[TranslationProvider.deepseek]!.text
+                .trim(),
+        translationMinimaxKey:
+            _translationKeyControllers[TranslationProvider.minimax]!.text
+                .trim(),
+        translationMinimaxUrl:
+            _translationUrlControllers[TranslationProvider.minimax]!.text
+                .trim(),
+        translationMinimaxModel:
+            _translationModelControllers[TranslationProvider.minimax]!.text
+                .trim(),
+        translationOtherKey:
+            _translationKeyControllers[TranslationProvider.other]!.text.trim(),
+        translationOtherUrl:
+            _translationUrlControllers[TranslationProvider.other]!.text.trim(),
+        translationOtherModel:
+            _translationModelControllers[TranslationProvider.other]!.text
+                .trim(),
+        host: _hostController.text.trim(),
+        port: _portController.text.trim(),
+      ),
+    );
+  }
+
+  String _messageAt(DateTime now) {
+    return formatClockMessage(
+      now,
+      timeZone: _timeZone,
+      showDate: _effectiveShowDate,
+      showUtc: _effectiveShowUtc,
+      precision: _precision,
+    );
+  }
+
+  String _heroAt(DateTime now) {
+    final primary = _timeZone.dateTimeAt(now);
+    return switch (_precision) {
+      ClockPrecision.date =>
+        '${primary.year.toString().padLeft(4, '0')}-'
+            '${_two(primary.month)}-${_two(primary.day)}',
+      ClockPrecision.hour => _two(primary.hour),
+      ClockPrecision.minute => '${_two(primary.hour)}:${_two(primary.minute)}',
+      ClockPrecision.second =>
+        '${_two(primary.hour)}:${_two(primary.minute)}:${_two(primary.second)}',
+    };
+  }
+
+  String _subtitleAt(DateTime now) {
+    final primary = _timeZone.dateTimeAt(now);
+    final date =
+        '${primary.year.toString().padLeft(4, '0')}-'
+        '${_two(primary.month)}-${_two(primary.day)}';
+    final weekday = const <String>[
+      '周一',
+      '周二',
+      '周三',
+      '周四',
+      '周五',
+      '周六',
+      '周日',
+    ][primary.weekday - 1];
+    if (_precision == ClockPrecision.date) {
+      return '${_timeZone.label} · $weekday';
+    }
+    return '${_timeZone.label} · $date · $weekday';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _listenables,
+      builder: (context, _) {
+        final clockRunning = _runner.isRunning;
+        final hardwareRunning = _hardwareRunner.isRunning;
+        final networkRunning = _networkRunner.isRunning;
+        final locationRunning = _locationRunner.isRunning;
+        final activeRunning = switch (_mode) {
+          _FeatureMode.clock => clockRunning,
+          _FeatureMode.hardware => hardwareRunning,
+          _FeatureMode.network => networkRunning,
+          _FeatureMode.translation => false,
+          _FeatureMode.location => locationRunning,
+          _FeatureMode.about => false,
+        };
+
+        return Scaffold(
+          body: Row(
+            children: [
+              _buildSidebar(
+                clockRunning: clockRunning,
+                hardwareRunning: hardwareRunning,
+                networkRunning: networkRunning,
+                locationRunning: locationRunning,
+              ),
+              Expanded(
+                child: DecoratedBox(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: <Color>[Color(0xFFF7F8FC), Color(0xFFEEF2FF)],
+                    ),
+                  ),
+                  child: SafeArea(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 1280),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(24, 22, 28, 26),
+                          child: Column(
+                            children: [
+                              _buildHeader(
+                                title: switch (_mode) {
+                                  _FeatureMode.clock => '报时',
+                                  _FeatureMode.hardware => '硬件',
+                                  _FeatureMode.network => '网络',
+                                  _FeatureMode.translation => '翻译',
+                                  _FeatureMode.location => '位置',
+                                  _FeatureMode.about => '关于',
+                                },
+                                running: activeRunning,
+                              ),
+                              const SizedBox(height: 18),
+                              Expanded(
+                                child: LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final Widget left;
+                                    final Widget right;
+                                    if (_mode == _FeatureMode.clock) {
+                                      final now = _runner.now();
+                                      left = _buildPreviewPanel(
+                                        now: now,
+                                        running: clockRunning,
+                                        message: _messageAt(now),
+                                      );
+                                      right = _buildSettingsPanel(
+                                        running: clockRunning,
+                                        oscLocked: _anyRunning,
+                                      );
+                                    } else if (_mode == _FeatureMode.hardware) {
+                                      left = _buildHardwarePreviewPanel();
+                                      right = _buildHardwareSettingsPanel(
+                                        oscLocked: _anyRunning,
+                                      );
+                                    } else if (_mode == _FeatureMode.network) {
+                                      left = _buildNetworkPreviewPanel();
+                                      right = _buildNetworkSettingsPanel(
+                                        oscLocked: _anyRunning,
+                                      );
+                                    } else if (_mode == _FeatureMode.location) {
+                                      left = _buildLocationPreviewPanel();
+                                      right = _buildLocationSettingsPanel(
+                                        oscLocked: _anyRunning,
+                                      );
+                                    } else if (_mode == _FeatureMode.about) {
+                                      left = _buildAboutInfoPanel();
+                                      right = _buildAboutLinksPanel();
+                                    } else {
+                                      left = _buildTranslationInfoPanel();
+                                      right = _buildTranslationSettingsPanel(
+                                        oscLocked: _anyRunning,
+                                      );
+                                    }
+                                    if (constraints.maxWidth >= 860) {
+                                      return Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Expanded(
+                                            flex: 5,
+                                            child: SingleChildScrollView(
+                                              child: left,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 18),
+                                          Expanded(
+                                            flex: 6,
+                                            child: SingleChildScrollView(
+                                              child: right,
+                                            ),
+                                          ),
+                                        ],
+                                      );
+                                    }
+                                    return SingleChildScrollView(
+                                      child: Column(
+                                        children: [
+                                          left,
+                                          const SizedBox(height: 16),
+                                          right,
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSidebar({
+    required bool clockRunning,
+    required bool hardwareRunning,
+    required bool networkRunning,
+    required bool locationRunning,
+  }) {
+    return Container(
+      width: 154,
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(right: BorderSide(color: kBorder)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 24, 16, 28),
+            child: Text(
+              'VRClocus',
+              style: TextStyle(
+                color: kInk,
+                fontSize: 21,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
+              ),
+            ),
+          ),
+          _NavItem(
+            key: const Key('nav-clock'),
+            label: '报时',
+            selected: _mode == _FeatureMode.clock,
+            running: clockRunning,
+            onTap: () => _setMode(_FeatureMode.clock),
+          ),
+          const SizedBox(height: 6),
+          _NavItem(
+            key: const Key('nav-hardware'),
+            label: '硬件',
+            selected: _mode == _FeatureMode.hardware,
+            running: hardwareRunning,
+            onTap: () => _setMode(_FeatureMode.hardware),
+          ),
+          const SizedBox(height: 6),
+          _NavItem(
+            key: const Key('nav-network'),
+            label: '网络',
+            selected: _mode == _FeatureMode.network,
+            running: networkRunning,
+            onTap: () => _setMode(_FeatureMode.network),
+          ),
+          const SizedBox(height: 6),
+          _NavItem(
+            key: const Key('nav-translate'),
+            label: '翻译',
+            selected: _mode == _FeatureMode.translation,
+            running: false,
+            onTap: () => _setMode(_FeatureMode.translation),
+          ),
+          const SizedBox(height: 6),
+          _NavItem(
+            key: const Key('nav-location'),
+            label: '位置',
+            selected: _mode == _FeatureMode.location,
+            running: locationRunning,
+            onTap: () => _setMode(_FeatureMode.location),
+          ),
+          const Spacer(),
+          _NavItem(
+            key: const Key('nav-about'),
+            label: '关于',
+            selected: _mode == _FeatureMode.about,
+            running: false,
+            onTap: () => _setMode(_FeatureMode.about),
+          ),
+          const SizedBox(height: 12),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHeader({required String title, required bool running}) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            style: const TextStyle(
+              color: kInk,
+              fontSize: 24,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.2,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        _StatusPill(running: running),
+      ],
+    );
+  }
+
+  Widget _buildPreviewPanel({
+    required DateTime now,
+    required bool running,
+    required String message,
+  }) {
+    final count = _runner.sendCount;
+    final lastSentAt = _runner.lastSentAt;
+    final error = _runner.lastError;
+    final configReady = !_hasInputErrors;
+    final canSendOnce = !running && !_runner.isBusy && configReady;
+    final stats = count == 0
+        ? '尚未发送'
+        : '已发送 $count 次 · 最近 ${_formatLocalTime(lastSentAt!.toLocal())}';
+
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text(
+                '报时预览',
+                style: TextStyle(
+                  color: kInk,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: kSoftSurface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: kBorder),
+                ),
+                child: const Text(
+                  'OSC · /chatbox/input',
+                  style: TextStyle(
+                    color: kMuted,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Text(
+            _heroAt(now),
+            key: const Key('hero-clock'),
+            style: TextStyle(
+              color: kInk,
+              fontSize: _precision == ClockPrecision.date ? 50 : 60,
+              fontWeight: FontWeight.w700,
+              height: 1,
+              letterSpacing: _precision == ClockPrecision.date ? -1.2 : 0.8,
+              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            _subtitleAt(now),
+            style: const TextStyle(color: kMuted, fontSize: 13),
+          ),
+          const SizedBox(height: 22),
+          const Text(
+            '发送到 VRChat 的内容',
+            style: TextStyle(
+              color: kMuted,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 7),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            decoration: BoxDecoration(
+              color: kAccentSoft,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFDDE3FF)),
+            ),
+            child: SelectableText(
+              message,
+              key: const Key('message-preview'),
+              style: const TextStyle(
+                color: Color(0xFF2D2A7A),
+                fontFamily: 'Consolas',
+                fontFamilyFallback: <String>['monospace'],
+                fontSize: 14.5,
+                fontWeight: FontWeight.w600,
+                height: 1.4,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  stats,
+                  style: const TextStyle(color: kMuted, fontSize: 12.5),
+                ),
+              ),
+              if (running)
+                const Text(
+                  '自动刷新中',
+                  style: TextStyle(
+                    color: kAccent,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+            ],
+          ),
+          if (error != null) ...[
+            const SizedBox(height: 12),
+            _ErrorBanner(message: '发送失败：$error'),
+          ],
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton(
+                  key: const Key('start-stop-button'),
+                  onPressed: running || configReady ? _handleStartStop : null,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: running ? kDanger : kAccent,
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: const Color(0xFFE4E7EC),
+                    disabledForegroundColor: kMuted,
+                    minimumSize: const Size(0, 48),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    textStyle: _buttonTextStyle(fontSize: 14),
+                  ),
+                  child: Text(running ? '停止报时' : '开始报时'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              OutlinedButton(
+                key: const Key('send-once-button'),
+                onPressed: canSendOnce ? _handleSendOnce : null,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kInk,
+                  minimumSize: const Size(0, 48),
+                  side: const BorderSide(color: kBorder),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  textStyle: _buttonTextStyle(fontSize: 13.5),
+                ),
+                child: _runner.isBusy && !running
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('立即发送'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSettingsPanel({required bool running, required bool oscLocked}) {
+    final dateLocked = _precision == ClockPrecision.date;
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '报时设置',
+                  style: TextStyle(
+                    color: kInk,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (running)
+                const Text(
+                  '停止后可修改',
+                  style: TextStyle(color: kMuted, fontSize: 11.5),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const _FieldLabel('刷新间隔'),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 4,
+                child: TextField(
+                  key: const Key('interval-amount-field'),
+                  controller: _intervalController,
+                  enabled: !running,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(color: kInk, fontSize: 14),
+                  decoration: _inputDecoration(hintText: '1'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 5,
+                child: InputDecorator(
+                  decoration: _inputDecoration(
+                    labelText: '单位',
+                    enabled: !running,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      key: const Key('interval-unit-dropdown'),
+                      value: _intervalUnit,
+                      isDense: true,
+                      isExpanded: true,
+                      onChanged: running ? null : _setIntervalUnit,
+                      style: const TextStyle(
+                        color: kInk,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      items: const <DropdownMenuItem<String>>[
+                        DropdownMenuItem<String>(value: 's', child: Text('秒')),
+                        DropdownMenuItem<String>(value: 'm', child: Text('分钟')),
+                        DropdownMenuItem<String>(value: 'h', child: Text('小时')),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_intervalError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 5, left: 2),
+              child: Text(
+                _intervalError!,
+                style: const TextStyle(color: kDanger, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 13),
+          const _FieldLabel('主时区'),
+          _TimeZoneSelector(
+            label: _timeZone.label,
+            enabled: !running,
+            onTap: _pickTimeZone,
+          ),
+          const SizedBox(height: 5),
+          const Text(
+            '支持 IANA 时区、固定 UTC 偏移或系统本地时区。',
+            style: TextStyle(color: kMuted, fontSize: 11.5),
+          ),
+          const SizedBox(height: 14),
+          const _FieldLabel('时间精度'),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<ClockPrecision>(
+              key: const Key('precision-selector'),
+              segments: const <ButtonSegment<ClockPrecision>>[
+                ButtonSegment<ClockPrecision>(
+                  value: ClockPrecision.second,
+                  label: Text('秒'),
+                ),
+                ButtonSegment<ClockPrecision>(
+                  value: ClockPrecision.minute,
+                  label: Text('分'),
+                ),
+                ButtonSegment<ClockPrecision>(
+                  value: ClockPrecision.hour,
+                  label: Text('时'),
+                ),
+                ButtonSegment<ClockPrecision>(
+                  value: ClockPrecision.date,
+                  label: Text('日期'),
+                ),
+              ],
+              selected: <ClockPrecision>{_precision},
+              onSelectionChanged: running ? null : _setPrecision,
+              showSelectedIcon: false,
+              style: const ButtonStyle(
+                visualDensity: VisualDensity.compact,
+                textStyle: WidgetStatePropertyAll<TextStyle>(
+                  TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 7),
+          SwitchListTile(
+            key: const Key('show-date-switch'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text(
+              '显示日期',
+              style: TextStyle(
+                color: kInk,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            subtitle: const Text(
+              '在主时区时间前显示 YYYY-MM-DD',
+              style: TextStyle(color: kMuted, fontSize: 11.5),
+            ),
+            value: _effectiveShowDate,
+            onChanged: running || dateLocked ? null : _setShowDate,
+          ),
+          SwitchListTile(
+            key: const Key('show-utc-switch'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text(
+              '显示 UTC 时间',
+              style: TextStyle(
+                color: kInk,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            subtitle: const Text(
+              '在同一条消息中附加 UTC 时钟',
+              style: TextStyle(color: kMuted, fontSize: 11.5),
+            ),
+            value: _effectiveShowUtc,
+            onChanged: running || dateLocked ? null : _setShowUtc,
+          ),
+          if (dateLocked)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 4),
+              child: Text(
+                '仅日期模式只显示日期，UTC 时间字段会自动隐藏。',
+                style: TextStyle(color: kMuted, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 8),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 14),
+          const _FieldLabel('VRChat OSC'),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 4,
+                child: TextField(
+                  key: const Key('host-field'),
+                  controller: _hostController,
+                  enabled: !oscLocked,
+                  style: const TextStyle(color: kInk, fontSize: 14),
+                  decoration: _inputDecoration(
+                    labelText: '地址',
+                    hintText: '127.0.0.1',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  key: const Key('port-field'),
+                  controller: _portController,
+                  enabled: !oscLocked,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(color: kInk, fontSize: 14),
+                  decoration: _inputDecoration(
+                    labelText: '端口',
+                    hintText: '9000',
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_oscError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 5, left: 2),
+              child: Text(
+                _oscError!,
+                style: const TextStyle(color: kDanger, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 6),
+          const Text(
+            '默认发送到 127.0.0.1:9000，需与 VRChat 的 OSC 输入设置一致。',
+            style: TextStyle(color: kMuted, fontSize: 11.5),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHardwarePreviewPanel() {
+    final snapshot = _hardwareSnapshot;
+    final running = _hardwareRunner.isRunning;
+    final count = _hardwareRunner.sendCount;
+    final lastSentAt = _hardwareRunner.lastSentAt;
+    final error = _hardwareRunner.lastError;
+    final sourceError = _hardwareSourceError;
+    final options = HardwareDisplayOptions(
+      showNames: _hardwareShowNames,
+      showCpu: _hardwareShowCpu,
+      showCpuFrequency: _hardwareShowCpuFrequency,
+      showTemperature: _hardwareShowTemperature,
+      showGpu: _hardwareShowGpu,
+      showVram: _hardwareShowVram,
+      showMemory: _hardwareShowMemory,
+      showDisk: _hardwareShowDisk,
+      showMemoryDetail: _hardwareShowMemoryDetail,
+      showDiskDetail: _hardwareShowDiskDetail,
+      showThreads: _hardwareShowThreads,
+      showUptime: _hardwareShowUptime,
+      multiline: _hardwareMultiline,
+      prefix: _hardwarePrefixController.text,
+      suffix: _hardwareSuffixController.text,
+    );
+    final message = snapshot == null
+        ? ''
+        : buildHardwareMessage(snapshot, options);
+    final configReady =
+        _hardwareIntervalError == null &&
+        _oscError == null &&
+        _hardwareHasContent &&
+        snapshot != null;
+    final canSendOnce = !running && !_hardwareRunner.isBusy && configReady;
+    final stats = count == 0
+        ? '尚未发送'
+        : '已发送 $count 次 · 最近 ${_formatLocalTime(lastSentAt!.toLocal())}';
+    final cpuPercent = snapshot == null
+        ? '--'
+        : '${snapshot.cpuUsagePercent.round()}%';
+    final memoryValue = snapshot == null
+        ? '--'
+        : '${snapshot.memoryUsagePercent.round()}%';
+    final memoryDetail = snapshot == null
+        ? '正在读取'
+        : '${_formatGigabytes(snapshot.memoryUsedBytes, 1)} / '
+              '${_formatGigabytes(snapshot.memoryTotalBytes, 1)} GB';
+    final diskValue = snapshot == null
+        ? '--'
+        : '${snapshot.diskUsagePercent.round()}%';
+    final diskDetail = snapshot == null
+        ? '正在读取'
+        : '${_formatGigabytes(snapshot.diskUsedBytes, 0)} / '
+              '${_formatGigabytes(snapshot.diskTotalBytes, 0)} GB';
+    final gpuUsageValue = snapshot == null || snapshot.gpuUsagePercent == null
+        ? '--'
+        : '${snapshot.gpuUsagePercent!.round()}%';
+    final gpuUsageDetail = snapshot == null
+        ? '正在读取'
+        : snapshot.gpuUsagePercent == null
+        ? '不可用'
+        : (snapshot.gpuName.isEmpty ? '实时' : snapshot.gpuName);
+    final vramValue = snapshot == null || snapshot.gpuMemoryUsagePercent == null
+        ? '--'
+        : '${snapshot.gpuMemoryUsagePercent!.round()}%';
+    final vramDetail = snapshot == null
+        ? '正在读取'
+        : snapshot.gpuMemoryUsagePercent == null
+        ? '不可用'
+        : '${snapshot.gpuMemoryShared ? '共享' : '专用'} '
+              '${_formatGigabytes(snapshot.gpuMemoryUsedBytes!, 1)} / '
+              '${_formatGigabytes(snapshot.gpuMemoryTotalBytes!, 1)} GB';
+    final temperatureValue = snapshot == null
+        ? '--'
+        : snapshot.temperatureCelsius == null
+        ? '--'
+        : '${snapshot.temperatureCelsius!.round()}°C';
+    final temperatureDetail = snapshot == null
+        ? '正在读取'
+        : snapshot.temperatureCelsius == null
+        ? '传感器不可用'
+        : 'ACPI 热区';
+    final hardwareLine = snapshot == null
+        ? '正在读取硬件信息...'
+        : '${snapshot.cpuName} · ${snapshot.logicalProcessors} 线程 · '
+              '${_formatFrequencyGhz(snapshot.cpuFrequencyMhz)}';
+    final messageError = !_hardwareHasContent ? '请至少选择一项要显示的内容。' : null;
+
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text(
+                '硬件状态',
+                style: TextStyle(
+                  color: kInk,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: kSoftSurface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: kBorder),
+                ),
+                child: const Text(
+                  'OSC · /chatbox/input',
+                  style: TextStyle(
+                    color: kMuted,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                cpuPercent,
+                key: const Key('hardware-cpu-hero'),
+                style: const TextStyle(
+                  color: kInk,
+                  fontSize: 56,
+                  fontWeight: FontWeight.w700,
+                  height: 1,
+                  letterSpacing: 0.5,
+                  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Padding(
+                padding: EdgeInsets.only(bottom: 7),
+                child: Text(
+                  'CPU 占用',
+                  style: TextStyle(
+                    color: kMuted,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            hardwareLine,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: kMuted, fontSize: 12.5, height: 1.3),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  label: '内存',
+                  value: memoryValue,
+                  detail: memoryDetail,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _MetricTile(
+                  label: snapshot == null ? '系统盘' : '系统盘 ${snapshot.diskLabel}',
+                  value: diskValue,
+                  detail: diskDetail,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  label: 'GPU 占用',
+                  value: gpuUsageValue,
+                  detail: gpuUsageDetail,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _MetricTile(
+                  label: '显存占用',
+                  value: vramValue,
+                  detail: vramDetail,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: KeyedSubtree(
+                  key: const Key('hardware-temperature-tile'),
+                  child: _MetricTile(
+                    label: '温度',
+                    value: temperatureValue,
+                    detail: temperatureDetail,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            '发送到 VRChat 的内容',
+            style: TextStyle(
+              color: kMuted,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 7),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            decoration: BoxDecoration(
+              color: kAccentSoft,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFDDE3FF)),
+            ),
+            child: SelectableText(
+              message.isEmpty ? '—' : message,
+              key: const Key('hardware-message-preview'),
+              style: const TextStyle(
+                color: Color(0xFF2D2A7A),
+                fontFamily: 'Consolas',
+                fontFamilyFallback: <String>['monospace'],
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                height: 1.4,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  stats,
+                  style: const TextStyle(color: kMuted, fontSize: 12.5),
+                ),
+              ),
+              if (running)
+                const Text(
+                  '自动刷新中',
+                  style: TextStyle(
+                    color: kAccent,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+            ],
+          ),
+          if (sourceError != null) ...[
+            const SizedBox(height: 12),
+            _ErrorBanner(message: '读取硬件信息失败：$sourceError'),
+          ],
+          if (error != null) ...[
+            const SizedBox(height: 12),
+            _ErrorBanner(message: '发送失败：$error'),
+          ],
+          if (messageError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8, left: 2),
+              child: Text(
+                messageError,
+                style: const TextStyle(color: kDanger, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton(
+                  key: const Key('hardware-start-stop-button'),
+                  onPressed: running || configReady
+                      ? _handleHardwareStartStop
+                      : null,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: running ? kDanger : kAccent,
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: const Color(0xFFE4E7EC),
+                    disabledForegroundColor: kMuted,
+                    minimumSize: const Size(0, 48),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    textStyle: _buttonTextStyle(fontSize: 14),
+                  ),
+                  child: Text(running ? '停止发送' : '开始发送'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              OutlinedButton(
+                key: const Key('hardware-send-once-button'),
+                onPressed: canSendOnce ? _handleHardwareSendOnce : null,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kInk,
+                  minimumSize: const Size(0, 48),
+                  side: const BorderSide(color: kBorder),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  textStyle: _buttonTextStyle(fontSize: 13.5),
+                ),
+                child: _hardwareRunner.isBusy && !running
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('立即发送'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHardwareSettingsPanel({required bool oscLocked}) {
+    final running = _hardwareRunner.isRunning;
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '硬件设置',
+                  style: TextStyle(
+                    color: kInk,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (running)
+                const Text(
+                  '停止后可修改',
+                  style: TextStyle(color: kMuted, fontSize: 11.5),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const _FieldLabel('刷新间隔'),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 4,
+                child: TextField(
+                  key: const Key('hardware-interval-amount-field'),
+                  controller: _hardwareIntervalController,
+                  enabled: !running,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(color: kInk, fontSize: 14),
+                  decoration: _inputDecoration(hintText: '2'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 5,
+                child: InputDecorator(
+                  decoration: _inputDecoration(
+                    labelText: '单位',
+                    enabled: !running,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      key: const Key('hardware-interval-unit-dropdown'),
+                      value: _hardwareIntervalUnit,
+                      isDense: true,
+                      isExpanded: true,
+                      onChanged: running ? null : _setHardwareIntervalUnit,
+                      style: const TextStyle(
+                        color: kInk,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      items: const <DropdownMenuItem<String>>[
+                        DropdownMenuItem<String>(value: 's', child: Text('秒')),
+                        DropdownMenuItem<String>(value: 'm', child: Text('分钟')),
+                        DropdownMenuItem<String>(value: 'h', child: Text('小时')),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_hardwareIntervalError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 5, left: 2),
+              child: Text(
+                _hardwareIntervalError!,
+                style: const TextStyle(color: kDanger, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 14),
+          const _FieldLabel('显示内容'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _OptionChip(
+                key: const Key('hardware-option-cpu'),
+                label: 'CPU 占用',
+                selected: _hardwareShowCpu,
+                enabled: !running,
+                onTap: () => _toggleHardwareField(_HardwareField.cpu),
+              ),
+              _OptionChip(
+                key: const Key('hardware-option-cpu-frequency'),
+                label: 'CPU 频率',
+                selected: _hardwareShowCpuFrequency,
+                enabled: !running,
+                onTap: () => _toggleHardwareField(_HardwareField.cpuFrequency),
+              ),
+              _OptionChip(
+                key: const Key('hardware-option-temperature'),
+                label: '温度',
+                selected: _hardwareShowTemperature,
+                enabled: !running,
+                onTap: () => _toggleHardwareField(_HardwareField.temperature),
+              ),
+              _OptionChip(
+                key: const Key('hardware-option-gpu'),
+                label: 'GPU 占用',
+                selected: _hardwareShowGpu,
+                enabled: !running,
+                onTap: () => _toggleHardwareField(_HardwareField.gpu),
+              ),
+              _OptionChip(
+                key: const Key('hardware-option-vram'),
+                label: '显存占用',
+                selected: _hardwareShowVram,
+                enabled: !running,
+                onTap: () => _toggleHardwareField(_HardwareField.vram),
+              ),
+              _OptionChip(
+                key: const Key('hardware-option-memory'),
+                label: '内存占用',
+                selected: _hardwareShowMemory,
+                enabled: !running,
+                onTap: () => _toggleHardwareField(_HardwareField.memory),
+              ),
+              _OptionChip(
+                key: const Key('hardware-option-memory-detail'),
+                label: '内存容量',
+                selected: _hardwareShowMemoryDetail,
+                enabled: !running,
+                onTap: () => _toggleHardwareField(_HardwareField.memoryDetail),
+              ),
+              _OptionChip(
+                key: const Key('hardware-option-disk'),
+                label: '磁盘占用',
+                selected: _hardwareShowDisk,
+                enabled: !running,
+                onTap: () => _toggleHardwareField(_HardwareField.disk),
+              ),
+              _OptionChip(
+                key: const Key('hardware-option-disk-detail'),
+                label: '磁盘容量',
+                selected: _hardwareShowDiskDetail,
+                enabled: !running,
+                onTap: () => _toggleHardwareField(_HardwareField.diskDetail),
+              ),
+              _OptionChip(
+                key: const Key('hardware-option-names'),
+                label: '设备名称',
+                selected: _hardwareShowNames,
+                enabled: !running,
+                onTap: () => _toggleHardwareField(_HardwareField.names),
+              ),
+              _OptionChip(
+                key: const Key('hardware-option-threads'),
+                label: '线程数',
+                selected: _hardwareShowThreads,
+                enabled: !running,
+                onTap: () => _toggleHardwareField(_HardwareField.threads),
+              ),
+              _OptionChip(
+                key: const Key('hardware-option-uptime'),
+                label: '运行时间',
+                selected: _hardwareShowUptime,
+                enabled: !running,
+                onTap: () => _toggleHardwareField(_HardwareField.uptime),
+              ),
+            ],
+          ),
+          if (!_hardwareHasContent)
+            const Padding(
+              padding: EdgeInsets.only(top: 6, left: 2),
+              child: Text(
+                '请至少选择一项要显示的内容。',
+                style: TextStyle(color: kDanger, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 6),
+          SwitchListTile(
+            key: const Key('hardware-multiline-switch'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text(
+              '换行显示',
+              style: TextStyle(
+                color: kInk,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            subtitle: const Text(
+              '使用多行消息；关闭时保持单行格式',
+              style: TextStyle(color: kMuted, fontSize: 11.5),
+            ),
+            value: _hardwareMultiline,
+            onChanged: running
+                ? null
+                : (_) => _toggleHardwareField(_HardwareField.multiline),
+          ),
+          const SizedBox(height: 6),
+          const _FieldLabel('消息前后缀（可选）'),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('hardware-prefix-field'),
+                  controller: _hardwarePrefixController,
+                  enabled: !running,
+                  maxLines: 1,
+                  inputFormatters: <LengthLimitingTextInputFormatter>[
+                    LengthLimitingTextInputFormatter(24),
+                  ],
+                  style: const TextStyle(color: kInk, fontSize: 13.5),
+                  decoration: _inputDecoration(
+                    labelText: '前缀',
+                    hintText: '例如 [PC]',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  key: const Key('hardware-suffix-field'),
+                  controller: _hardwareSuffixController,
+                  enabled: !running,
+                  maxLines: 1,
+                  inputFormatters: <LengthLimitingTextInputFormatter>[
+                    LengthLimitingTextInputFormatter(24),
+                  ],
+                  style: const TextStyle(color: kInk, fontSize: 13.5),
+                  decoration: _inputDecoration(
+                    labelText: '后缀',
+                    hintText: '例如 #VR',
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          const Text(
+            '消息最多 144 字符（含换行）；过长时优先保留占用数据并缩写设备名称。',
+            style: TextStyle(color: kMuted, fontSize: 11.5),
+          ),
+          const SizedBox(height: 8),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 14),
+          const _FieldLabel('VRChat OSC'),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 4,
+                child: TextField(
+                  key: const Key('host-field'),
+                  controller: _hostController,
+                  enabled: !oscLocked,
+                  style: const TextStyle(color: kInk, fontSize: 14),
+                  decoration: _inputDecoration(
+                    labelText: '地址',
+                    hintText: '127.0.0.1',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  key: const Key('port-field'),
+                  controller: _portController,
+                  enabled: !oscLocked,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(color: kInk, fontSize: 14),
+                  decoration: _inputDecoration(
+                    labelText: '端口',
+                    hintText: '9000',
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_oscError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 5, left: 2),
+              child: Text(
+                _oscError!,
+                style: const TextStyle(color: kDanger, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 6),
+          const Text(
+            '与“报时”页共用同一个 VRChat OSC 目标。',
+            style: TextStyle(color: kMuted, fontSize: 11.5),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNetworkPreviewPanel() {
+    final snapshot = _networkSnapshot;
+    final running = _networkRunner.isRunning;
+    final count = _networkRunner.sendCount;
+    final lastSentAt = _networkRunner.lastSentAt;
+    final error = _networkRunner.lastError;
+    final options = NetworkDisplayOptions(
+      showStatus: _networkShowStatus,
+      showPing: _networkShowPing,
+      showDownload: _networkShowDownload,
+      showUpload: _networkShowUpload,
+      showIp: _networkShowIp,
+      showAdapter: _networkShowAdapter,
+      multiline: _networkMultiline,
+      prefix: _networkPrefixController.text,
+      suffix: _networkSuffixController.text,
+    );
+    final message = snapshot == null
+        ? ''
+        : buildNetworkMessage(snapshot, options);
+    final configReady =
+        _networkIntervalError == null &&
+        _networkTargetError == null &&
+        _oscError == null &&
+        _networkSourceError == null &&
+        _networkHasContent &&
+        snapshot != null &&
+        message.isNotEmpty;
+    final canSendOnce = !running && !_networkRunner.isBusy && configReady;
+    final stats = count == 0
+        ? '尚未发送'
+        : '已发送 $count 次 · 最近 ${_formatLocalTime(lastSentAt!.toLocal())}';
+    final vrchatPingValue = snapshot?.vrchatLatencyMs == null
+        ? '--'
+        : '${snapshot!.vrchatLatencyMs}ms';
+    final latencyValue = snapshot?.latencyMs == null
+        ? '--'
+        : '${snapshot!.latencyMs}ms';
+    final downloadValue = snapshot?.downloadBytesPerSecond == null
+        ? '--'
+        : formatNetworkRate(snapshot!.downloadBytesPerSecond!);
+    final uploadValue = snapshot?.uploadBytesPerSecond == null
+        ? '--'
+        : formatNetworkRate(snapshot!.uploadBytesPerSecond!);
+    final adapterName = snapshot?.adapterName ?? '';
+    final ipAddress = snapshot?.ipv4Address ?? '';
+    final connectionLine = snapshot == null
+        ? '正在读取网络状态...'
+        : '${adapterName.isEmpty ? '未检测到网卡' : adapterName} · '
+              '${ipAddress.isEmpty ? '无 IPv4 地址' : ipAddress}';
+    final messageError = !_networkHasContent
+        ? '请至少选择一项要显示的内容。'
+        : snapshot != null && message.isEmpty
+        ? '当前没有可发送的网络状态内容。'
+        : null;
+
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text(
+                '网络状态',
+                style: TextStyle(
+                  color: kInk,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: kSoftSurface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: kBorder),
+                ),
+                child: const Text(
+                  'OSC · /chatbox/input',
+                  style: TextStyle(
+                    color: kMuted,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'vrchat.com 延迟',
+                style: TextStyle(
+                  color: kMuted,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                vrchatPingValue,
+                key: const Key('network-vrchat-ping-hero'),
+                style: const TextStyle(
+                  color: kInk,
+                  fontSize: 48,
+                  fontWeight: FontWeight.w700,
+                  height: 1,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            connectionLine,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: kMuted, fontSize: 12.5, height: 1.3),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  label: '下载速度',
+                  value: downloadValue,
+                  detail: snapshot == null ? '正在读取' : '实时',
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _MetricTile(
+                  label: '上传速度',
+                  value: uploadValue,
+                  detail: snapshot == null ? '正在读取' : '实时',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  label: '本机 IP',
+                  value: ipAddress.isEmpty ? '--' : ipAddress,
+                  detail: adapterName.isEmpty ? '未检测到网卡' : '网卡 $adapterName',
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _MetricTile(
+                  label: '检测延迟',
+                  value: latencyValue,
+                  detail: snapshot == null
+                      ? '正在读取'
+                      : '目标 ${_networkPingTargetController.text.trim()}',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            '发送到 VRChat 的内容',
+            style: TextStyle(
+              color: kMuted,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 7),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            decoration: BoxDecoration(
+              color: kAccentSoft,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFDDE3FF)),
+            ),
+            child: SelectableText(
+              message.isEmpty ? '—' : message,
+              key: const Key('network-message-preview'),
+              style: const TextStyle(
+                color: Color(0xFF2D2A7A),
+                fontFamily: 'Consolas',
+                fontFamilyFallback: <String>['monospace'],
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                height: 1.4,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  stats,
+                  style: const TextStyle(color: kMuted, fontSize: 12.5),
+                ),
+              ),
+              if (running)
+                const Text(
+                  '自动刷新中',
+                  style: TextStyle(
+                    color: kAccent,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+            ],
+          ),
+          if (_networkSourceError != null) ...[
+            const SizedBox(height: 12),
+            _ErrorBanner(message: '读取网络状态失败：$_networkSourceError'),
+          ],
+          if (error != null) ...[
+            const SizedBox(height: 12),
+            _ErrorBanner(message: '发送失败：$error'),
+          ],
+          if (messageError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8, left: 2),
+              child: Text(
+                messageError,
+                style: const TextStyle(color: kDanger, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton(
+                  key: const Key('network-start-stop-button'),
+                  onPressed: running || configReady
+                      ? _handleNetworkStartStop
+                      : null,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: running ? kDanger : kAccent,
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: const Color(0xFFE4E7EC),
+                    disabledForegroundColor: kMuted,
+                    minimumSize: const Size(0, 48),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    textStyle: _buttonTextStyle(fontSize: 14),
+                  ),
+                  child: Text(running ? '停止发送' : '开始发送'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              OutlinedButton(
+                key: const Key('network-send-once-button'),
+                onPressed: canSendOnce ? _handleNetworkSendOnce : null,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kInk,
+                  minimumSize: const Size(0, 48),
+                  side: const BorderSide(color: kBorder),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  textStyle: _buttonTextStyle(fontSize: 13.5),
+                ),
+                child: _networkRunner.isBusy && !running
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('立即发送'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNetworkSettingsPanel({required bool oscLocked}) {
+    final running = _networkRunner.isRunning;
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '网络设置',
+                  style: TextStyle(
+                    color: kInk,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (running)
+                const Text(
+                  '停止后可修改',
+                  style: TextStyle(color: kMuted, fontSize: 11.5),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const _FieldLabel('刷新间隔'),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 4,
+                child: TextField(
+                  key: const Key('network-interval-amount-field'),
+                  controller: _networkIntervalController,
+                  enabled: !running,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(color: kInk, fontSize: 14),
+                  decoration: _inputDecoration(hintText: '2'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 5,
+                child: InputDecorator(
+                  decoration: _inputDecoration(
+                    labelText: '单位',
+                    enabled: !running,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      key: const Key('network-interval-unit-dropdown'),
+                      value: _networkIntervalUnit,
+                      isDense: true,
+                      isExpanded: true,
+                      onChanged: running ? null : _setNetworkIntervalUnit,
+                      style: const TextStyle(
+                        color: kInk,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      items: const <DropdownMenuItem<String>>[
+                        DropdownMenuItem<String>(value: 's', child: Text('秒')),
+                        DropdownMenuItem<String>(value: 'm', child: Text('分钟')),
+                        DropdownMenuItem<String>(value: 'h', child: Text('小时')),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_networkIntervalError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 5, left: 2),
+              child: Text(
+                _networkIntervalError!,
+                style: const TextStyle(color: kDanger, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 14),
+          const _FieldLabel('延迟检测目标'),
+          TextField(
+            key: const Key('network-target-field'),
+            controller: _networkPingTargetController,
+            enabled: !running,
+            keyboardType: TextInputType.number,
+            style: const TextStyle(color: kInk, fontSize: 14),
+            decoration: _inputDecoration(
+              labelText: 'IPv4 地址',
+              hintText: '223.5.5.5',
+            ),
+          ),
+          if (_networkTargetError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 5, left: 2),
+              child: Text(
+                _networkTargetError!,
+                style: const TextStyle(color: kDanger, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 6),
+          const Text(
+            '使用 ICMP 检测连通性和延迟，默认 223.5.5.5；可改为 1.1.1.1 等 IPv4 地址。',
+            style: TextStyle(color: kMuted, fontSize: 11.5),
+          ),
+          const SizedBox(height: 14),
+          const _FieldLabel('显示内容'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _OptionChip(
+                key: const Key('network-option-status'),
+                label: 'VRChat 延迟',
+                selected: _networkShowStatus,
+                enabled: !running,
+                onTap: () => _toggleNetworkField(_NetworkField.status),
+              ),
+              _OptionChip(
+                key: const Key('network-option-ping'),
+                label: '延迟',
+                selected: _networkShowPing,
+                enabled: !running,
+                onTap: () => _toggleNetworkField(_NetworkField.ping),
+              ),
+              _OptionChip(
+                key: const Key('network-option-download'),
+                label: '下载速度',
+                selected: _networkShowDownload,
+                enabled: !running,
+                onTap: () => _toggleNetworkField(_NetworkField.download),
+              ),
+              _OptionChip(
+                key: const Key('network-option-upload'),
+                label: '上传速度',
+                selected: _networkShowUpload,
+                enabled: !running,
+                onTap: () => _toggleNetworkField(_NetworkField.upload),
+              ),
+              _OptionChip(
+                key: const Key('network-option-ip'),
+                label: '本机 IP',
+                selected: _networkShowIp,
+                enabled: !running,
+                onTap: () => _toggleNetworkField(_NetworkField.ip),
+              ),
+              _OptionChip(
+                key: const Key('network-option-adapter'),
+                label: '网卡名称',
+                selected: _networkShowAdapter,
+                enabled: !running,
+                onTap: () => _toggleNetworkField(_NetworkField.adapter),
+              ),
+            ],
+          ),
+          if (!_networkHasContent)
+            const Padding(
+              padding: EdgeInsets.only(top: 6, left: 2),
+              child: Text(
+                '请至少选择一项要显示的内容。',
+                style: TextStyle(color: kDanger, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 6),
+          SwitchListTile(
+            key: const Key('network-multiline-switch'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text(
+              '换行显示',
+              style: TextStyle(
+                color: kInk,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            subtitle: const Text(
+              '使用多行消息；关闭时保持单行格式',
+              style: TextStyle(color: kMuted, fontSize: 11.5),
+            ),
+            value: _networkMultiline,
+            onChanged: running
+                ? null
+                : (_) => _toggleNetworkField(_NetworkField.multiline),
+          ),
+          const SizedBox(height: 6),
+          const _FieldLabel('消息前后缀（可选）'),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('network-prefix-field'),
+                  controller: _networkPrefixController,
+                  enabled: !running,
+                  maxLines: 1,
+                  inputFormatters: <LengthLimitingTextInputFormatter>[
+                    LengthLimitingTextInputFormatter(24),
+                  ],
+                  style: const TextStyle(color: kInk, fontSize: 13.5),
+                  decoration: _inputDecoration(
+                    labelText: '前缀',
+                    hintText: '例如 [NET]',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  key: const Key('network-suffix-field'),
+                  controller: _networkSuffixController,
+                  enabled: !running,
+                  maxLines: 1,
+                  inputFormatters: <LengthLimitingTextInputFormatter>[
+                    LengthLimitingTextInputFormatter(24),
+                  ],
+                  style: const TextStyle(color: kInk, fontSize: 13.5),
+                  decoration: _inputDecoration(
+                    labelText: '后缀',
+                    hintText: '例如 #WiFi',
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          const Text(
+            '消息最多 144 字符（含换行）；过长时会自动截断并添加省略号。',
+            style: TextStyle(color: kMuted, fontSize: 11.5),
+          ),
+          const SizedBox(height: 8),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 14),
+          const _FieldLabel('VRChat OSC'),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 4,
+                child: TextField(
+                  key: const Key('host-field'),
+                  controller: _hostController,
+                  enabled: !oscLocked,
+                  style: const TextStyle(color: kInk, fontSize: 14),
+                  decoration: _inputDecoration(
+                    labelText: '地址',
+                    hintText: '127.0.0.1',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  key: const Key('port-field'),
+                  controller: _portController,
+                  enabled: !oscLocked,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(color: kInk, fontSize: 14),
+                  decoration: _inputDecoration(
+                    labelText: '端口',
+                    hintText: '9000',
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_oscError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 5, left: 2),
+              child: Text(
+                _oscError!,
+                style: const TextStyle(color: kDanger, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 6),
+          const Text(
+            '与“报时”“硬件”页共用同一个 VRChat OSC 目标。',
+            style: TextStyle(color: kMuted, fontSize: 11.5),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _locationDecimalHint(int places) {
+    return switch (places) {
+      1 => '约 11 km',
+      2 => '约 1 km',
+      3 => '约 100m',
+      4 => '约 10m',
+      5 => '约 1m',
+      _ => '约 0.1m',
+    };
+  }
+
+  Widget _buildLocationPreviewPanel() {
+    final snapshot = _locationSnapshot;
+    final running = _locationRunner.isRunning;
+    final count = _locationRunner.sendCount;
+    final lastSentAt = _locationRunner.lastSentAt;
+    final error = _locationRunner.lastError;
+    final options = _locationDisplayOptions();
+    final message = snapshot == null
+        ? ''
+        : buildLocationMessage(snapshot, options);
+    final coordinate = snapshot == null
+        ? '--'
+        : formatLocationCoordinates(
+            snapshot,
+            _locationDecimals,
+            _locationFormat,
+          );
+    final parts = snapshot == null
+        ? const <String>['--', '--']
+        : coordinate.split(', ');
+    final latitudeText = parts.length == 2 ? parts[0] : '--';
+    final longitudeText = parts.length == 2 ? parts[1] : '--';
+    final accuracyText = snapshot == null
+        ? '--'
+        : snapshot.accuracyMeters == null
+        ? '—'
+        : '±${snapshot.accuracyMeters!.round()}m';
+    final sourceLabel = snapshot == null
+        ? (_locationUseManual ? '手动坐标' : 'Windows 定位')
+        : snapshot.isManual
+        ? '手动坐标'
+        : 'Windows 定位${snapshot.positionSource.isEmpty ? '' : ' · ${snapshot.positionSource}'}';
+    final capturedText = snapshot == null
+        ? '点击“读取位置”获取当前位置。'
+        : '${_formatLocalTime(snapshot.capturedAt)} · $sourceLabel';
+    final sourceDetail = snapshot == null
+        ? '尚未读取'
+        : snapshot.isManual
+        ? '手动填写，没有系统精度'
+        : snapshot.positionSource.isEmpty
+        ? '系统定位'
+        : '来源 ${snapshot.positionSource}';
+    final configReady =
+        _locationIntervalError == null &&
+        _oscError == null &&
+        (!_locationUseManual || _locationManualError == null);
+    final canSendOnce =
+        !running && !_locationRunner.isBusy && configReady && !_locationReading;
+    final stats = count == 0
+        ? '尚未发送'
+        : '已发送 $count 次 · 最近 ${_formatLocalTime(lastSentAt!.toLocal())}';
+
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text(
+                '当前位置',
+                style: TextStyle(
+                  color: kInk,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: kSoftSurface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: kBorder),
+                ),
+                child: const Text(
+                  'OSC · /chatbox/input',
+                  style: TextStyle(
+                    color: kMuted,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Text(
+            coordinate,
+            key: const Key('location-coordinate-value'),
+            style: const TextStyle(
+              color: kInk,
+              fontSize: 30,
+              fontWeight: FontWeight.w700,
+              height: 1.15,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            capturedText,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: kMuted, fontSize: 12.5, height: 1.3),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  label: '纬度',
+                  value: latitudeText,
+                  detail: _locationFormat == LocationFormat.hemisphere
+                      ? '北纬 / 南纬'
+                      : '十进制度数',
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _MetricTile(
+                  label: '经度',
+                  value: longitudeText,
+                  detail: _locationFormat == LocationFormat.hemisphere
+                      ? '东经 / 西经'
+                      : '十进制度数',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  label: '系统精度',
+                  value: accuracyText,
+                  detail: sourceDetail,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _MetricTile(
+                  label: '位置来源',
+                  value: snapshot == null
+                      ? '--'
+                      : snapshot.isManual
+                      ? '手动'
+                      : '系统',
+                  detail: sourceLabel,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            '发送到 VRChat 的内容',
+            style: TextStyle(
+              color: kMuted,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 7),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            decoration: BoxDecoration(
+              color: kAccentSoft,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFDDE3FF)),
+            ),
+            child: SelectableText(
+              message.isEmpty ? '—' : message,
+              key: const Key('location-message-preview'),
+              style: const TextStyle(
+                color: Color(0xFF2D2A7A),
+                fontFamily: 'Consolas',
+                fontFamilyFallback: <String>['monospace'],
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                height: 1.4,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  stats,
+                  style: const TextStyle(color: kMuted, fontSize: 12.5),
+                ),
+              ),
+              if (running)
+                const Text(
+                  '自动刷新中',
+                  style: TextStyle(
+                    color: kAccent,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+            ],
+          ),
+          if (_locationSourceError != null) ...[
+            const SizedBox(height: 12),
+            _ErrorBanner(message: '读取位置失败：$_locationSourceError'),
+          ],
+          if (error != null) ...[
+            const SizedBox(height: 12),
+            _ErrorBanner(message: '发送失败：$error'),
+          ],
+          if (snapshot != null && message.isEmpty) ...[
+            const SizedBox(height: 8),
+            const Text(
+              '当前没有可发送的位置内容。',
+              style: TextStyle(color: kDanger, fontSize: 11.5),
+            ),
+          ],
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              OutlinedButton(
+                key: const Key('location-read-button'),
+                onPressed: _locationReading ? null : _handleLocationRead,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kInk,
+                  minimumSize: const Size(0, 48),
+                  side: const BorderSide(color: kBorder),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  textStyle: _buttonTextStyle(fontSize: 13),
+                ),
+                child: _locationReading
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('读取位置'),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton(
+                  key: const Key('location-start-stop-button'),
+                  onPressed: running || configReady
+                      ? _handleLocationStartStop
+                      : null,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: running ? kDanger : kAccent,
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: const Color(0xFFE4E7EC),
+                    disabledForegroundColor: kMuted,
+                    minimumSize: const Size(0, 48),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    textStyle: _buttonTextStyle(fontSize: 14),
+                  ),
+                  child: Text(running ? '停止发送' : '开始发送'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              OutlinedButton(
+                key: const Key('location-send-once-button'),
+                onPressed: canSendOnce ? _handleLocationSendOnce : null,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kInk,
+                  minimumSize: const Size(0, 48),
+                  side: const BorderSide(color: kBorder),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  textStyle: _buttonTextStyle(fontSize: 13),
+                ),
+                child: _locationRunner.isBusy && !running
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('立即发送'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLocationSettingsPanel({required bool oscLocked}) {
+    final locked = _locationRunner.isRunning || _locationReading;
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '位置设置',
+            style: TextStyle(
+              color: kInk,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 16),
+          const _FieldLabel('位置来源'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _OptionChip(
+                key: const Key('location-source-system'),
+                label: 'Windows 定位',
+                selected: !_locationUseManual,
+                enabled: !locked,
+                onTap: () => _setLocationSourceManual(false),
+              ),
+              _OptionChip(
+                key: const Key('location-source-manual'),
+                label: '手动坐标',
+                selected: _locationUseManual,
+                enabled: !locked,
+                onTap: () => _setLocationSourceManual(true),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (_locationUseManual) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('location-manual-latitude-field'),
+                    controller: _locationManualLatitudeController,
+                    enabled: !locked,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      signed: true,
+                      decimal: true,
+                    ),
+                    style: const TextStyle(color: kInk, fontSize: 14),
+                    decoration: _inputDecoration(
+                      labelText: '纬度',
+                      hintText: '例如 31.2304',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    key: const Key('location-manual-longitude-field'),
+                    controller: _locationManualLongitudeController,
+                    enabled: !locked,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      signed: true,
+                      decimal: true,
+                    ),
+                    style: const TextStyle(color: kInk, fontSize: 14),
+                    decoration: _inputDecoration(
+                      labelText: '经度',
+                      hintText: '例如 121.4737',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (_locationManualError != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 5, left: 2),
+                child: Text(
+                  _locationManualError!,
+                  style: const TextStyle(color: kDanger, fontSize: 11.5),
+                ),
+              ),
+            const SizedBox(height: 6),
+            const Text(
+              '十进制度数：纬度 -90～90，经度 -180～180；南纬和西经用负数。',
+              style: TextStyle(color: kMuted, fontSize: 11.5, height: 1.4),
+            ),
+          ] else
+            const Text(
+              '由 Windows 系统定位（Wi‑Fi / GPS / 网络）。首次使用请打开 Windows 设置 → 隐私和安全性 → 位置，开启位置服务并允许桌面应用访问位置。',
+              style: TextStyle(color: kMuted, fontSize: 11.5, height: 1.4),
+            ),
+          const SizedBox(height: 14),
+          const _FieldLabel('刷新间隔'),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('location-interval-field'),
+                  controller: _locationIntervalController,
+                  enabled: !_locationRunner.isRunning,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(color: kInk, fontSize: 14),
+                  decoration: _inputDecoration(labelText: '间隔', hintText: '30'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: InputDecorator(
+                  decoration: _inputDecoration(
+                    labelText: '单位',
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      key: const Key('location-interval-unit-dropdown'),
+                      value: _locationIntervalUnit,
+                      isDense: true,
+                      isExpanded: true,
+                      onChanged: _locationRunner.isRunning
+                          ? null
+                          : _setLocationIntervalUnit,
+                      style: const TextStyle(
+                        color: kInk,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      items: const <DropdownMenuItem<String>>[
+                        DropdownMenuItem<String>(value: 's', child: Text('秒')),
+                        DropdownMenuItem<String>(value: 'm', child: Text('分钟')),
+                        DropdownMenuItem<String>(value: 'h', child: Text('小时')),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_locationIntervalError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 5, left: 2),
+              child: Text(
+                _locationIntervalError!,
+                style: const TextStyle(color: kDanger, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 14),
+          const _FieldLabel('输出格式'),
+          InputDecorator(
+            decoration: _inputDecoration(
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 4,
+              ),
+            ),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<LocationFormat>(
+                key: const Key('location-format-dropdown'),
+                value: _locationFormat,
+                isDense: true,
+                isExpanded: true,
+                onChanged: _locationRunner.isRunning
+                    ? null
+                    : _setLocationFormat,
+                style: const TextStyle(
+                  color: kInk,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+                items: const <DropdownMenuItem<LocationFormat>>[
+                  DropdownMenuItem<LocationFormat>(
+                    value: LocationFormat.hemisphere,
+                    child: Text('方向格式：31.2304°N, 121.4737°E'),
+                  ),
+                  DropdownMenuItem<LocationFormat>(
+                    value: LocationFormat.decimal,
+                    child: Text('数字格式：31.2304, 121.4737'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          const _FieldLabel('显示精度（小数位）'),
+          InputDecorator(
+            decoration: _inputDecoration(
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 4,
+              ),
+            ),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<int>(
+                key: const Key('location-decimals-dropdown'),
+                value: _locationDecimals,
+                isDense: true,
+                isExpanded: true,
+                onChanged: _locationRunner.isRunning
+                    ? null
+                    : _setLocationDecimals,
+                style: const TextStyle(
+                  color: kInk,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+                items: <DropdownMenuItem<int>>[
+                  for (var places = 1; places <= 6; places++)
+                    DropdownMenuItem<int>(
+                      value: places,
+                      child: Text(
+                        '$places 位小数 · ${_locationDecimalHint(places)}',
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '小数位只控制输出四舍五入，不代表实际定位精度；选择更多位数不会让定位更准。',
+            style: TextStyle(color: kMuted, fontSize: 11.5, height: 1.4),
+          ),
+          const SizedBox(height: 6),
+          SwitchListTile(
+            key: const Key('location-accuracy-switch'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text(
+              '显示系统精度',
+              style: TextStyle(
+                color: kInk,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            subtitle: const Text(
+              '例如 ±25m；手动坐标没有系统精度',
+              style: TextStyle(color: kMuted, fontSize: 11.5),
+            ),
+            value: _locationShowAccuracy,
+            onChanged: _locationRunner.isRunning
+                ? null
+                : (_) => _toggleLocationAccuracy(),
+          ),
+          SwitchListTile(
+            key: const Key('location-multiline-switch'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text(
+              '换行显示',
+              style: TextStyle(
+                color: kInk,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            subtitle: const Text(
+              '每行一个字段；关闭时为单行',
+              style: TextStyle(color: kMuted, fontSize: 11.5),
+            ),
+            value: _locationMultiline,
+            onChanged: _locationRunner.isRunning
+                ? null
+                : (_) => _toggleLocationMultiline(),
+          ),
+          const SizedBox(height: 6),
+          const _FieldLabel('消息前后缀（可选）'),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('location-prefix-field'),
+                  controller: _locationPrefixController,
+                  enabled: !_locationRunner.isRunning,
+                  maxLines: 1,
+                  inputFormatters: <LengthLimitingTextInputFormatter>[
+                    LengthLimitingTextInputFormatter(24),
+                  ],
+                  style: const TextStyle(color: kInk, fontSize: 13.5),
+                  decoration: _inputDecoration(
+                    labelText: '前缀',
+                    hintText: '例如 [LOC]',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  key: const Key('location-suffix-field'),
+                  controller: _locationSuffixController,
+                  enabled: !_locationRunner.isRunning,
+                  maxLines: 1,
+                  inputFormatters: <LengthLimitingTextInputFormatter>[
+                    LengthLimitingTextInputFormatter(24),
+                  ],
+                  style: const TextStyle(color: kInk, fontSize: 13.5),
+                  decoration: _inputDecoration(
+                    labelText: '后缀',
+                    hintText: '例如 #VR',
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          const Text(
+            '位置属于敏感信息：发送到 VRChat 后，所有能看到聊天框的人都会看到它。默认仅在点击“读取位置”或“开始发送”后访问系统定位，不会上传到其他服务器。',
+            style: TextStyle(color: kMuted, fontSize: 11.5, height: 1.4),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openAboutLink(String url) async {
+    final opener = widget.openExternalLink ?? openExternalUrl;
+    try {
+      await opener(url);
+    } on Object catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('无法打开链接：$error')));
+    }
+  }
+
+  Future<void> _copyAboutLink(String label, String url) async {
+    try {
+      final copier = widget.copyToClipboard ?? copyTextToClipboard;
+      await copier(url);
+      if (!mounted) {
+        return;
+      }
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(SnackBar(content: Text('已复制 $label 链接')));
+    } on Object catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('复制链接失败：$error')));
+    }
+  }
+
+  Widget _buildAboutInfoPanel() {
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'VRClocus',
+            style: TextStyle(
+              color: kInk,
+              fontSize: 34,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.4,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '为 VRChat 提供更好用的 OSC 桌面工具',
+            style: TextStyle(
+              color: kAccent,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 18),
+          const Text(
+            'VRClocus 是一个完全免费的开源桌面工具，希望让 VRChat 里的信息显示更简单。它支持聊天框报时、硬件状态、网络状态、翻译和位置展示。软件本身是本地桌面程序；联网功能只会访问你主动配置的服务。',
+            style: TextStyle(color: kInk, fontSize: 14, height: 1.6),
+          ),
+          const SizedBox(height: 24),
+          const _FieldLabel('作者'),
+          const SizedBox(height: 4),
+          const Text(
+            'Zavier(无线电喵，BA3RZL)',
+            style: TextStyle(
+              color: kInk,
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 30),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 14),
+          Text(
+            '当前版本：v$packageVersion',
+            key: const Key('about-version'),
+            style: const TextStyle(color: kMuted, fontSize: 12.5),
+          ),
+          const SizedBox(height: 5),
+          const Text(
+            'Copyright © Zavier(无线电喵，BA3RZL)',
+            style: TextStyle(color: kMuted, fontSize: 12),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAboutLinksPanel() {
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '项目链接',
+            style: TextStyle(
+              color: kInk,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 12),
+          _aboutLinkRow(
+            id: 'github',
+            label: 'GitHub',
+            url: 'https://github.com/tomatoOyster/VRClocus',
+          ),
+          const SizedBox(height: 12),
+          _aboutLinkRow(id: 'website', label: '官网', url: 'https://hfsdr.cn'),
+          const SizedBox(height: 20),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 16),
+          const _FieldLabel('开源许可'),
+          const SizedBox(height: 7),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: kAccentSoft,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFDDE3FF)),
+                ),
+                child: const Text(
+                  'CC BY-NC 4.0',
+                  style: TextStyle(
+                    color: Color(0xFF2D2A7A),
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              TextButton(
+                key: const Key('about-open-license'),
+                onPressed: () => _openAboutLink(
+                  'https://creativecommons.org/licenses/by-nc/4.0/',
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: kAccent,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  minimumSize: const Size(0, 32),
+                  textStyle: _buttonTextStyle(fontSize: 12.5),
+                ),
+                child: const Text('查看许可协议'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            '本项目以 CC BY-NC 4.0 许可协议开源，允许非商业用途的分享与改编，请保留作者署名并注明来源。软件完全免费，没有付费版或内购。',
+            style: TextStyle(color: kInk, fontSize: 13.5, height: 1.6),
+          ),
+          const SizedBox(height: 20),
+          const _FieldLabel('反馈与致谢'),
+          const SizedBox(height: 6),
+          const Text(
+            '欢迎在 GitHub 提交 Issue 或 Pull Request。如果 VRClocus 对你有帮助，欢迎 Star 支持。感谢每一位使用和反馈的朋友。',
+            style: TextStyle(color: kInk, fontSize: 13.5, height: 1.6),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _aboutLinkRow({
+    required String id,
+    required String label,
+    required String url,
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: kSoftSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: kBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              color: kMuted,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 5),
+          SelectableText(
+            url,
+            key: Key('about-$id-url'),
+            style: const TextStyle(
+              color: kInk,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              fontFamily: 'Consolas',
+            ),
+          ),
+          const SizedBox(height: 9),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton(
+                key: Key('about-open-$id'),
+                onPressed: () => _openAboutLink(url),
+                style: _aboutButtonStyle(),
+                child: Text('打开 $label'),
+              ),
+              OutlinedButton(
+                key: Key('about-copy-$id'),
+                onPressed: () => _copyAboutLink(label, url),
+                style: _aboutButtonStyle(),
+                child: const Text('复制链接'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  ButtonStyle _aboutButtonStyle() {
+    return OutlinedButton.styleFrom(
+      foregroundColor: kInk,
+      minimumSize: const Size(0, 36),
+      side: const BorderSide(color: kBorder),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      textStyle: _buttonTextStyle(fontSize: 12.5),
+    );
+  }
+
+  Widget _buildTranslationInfoPanel() {
+    final provider = _translationProvider;
+    final needsKey = provider == TranslationProvider.baidu
+        ? (_translationBaiduAppIdController.text.trim().isEmpty ||
+              _translationBaiduSecretController.text.trim().isEmpty)
+        : provider.isAi
+        ? ((_translationKeyControllers[provider]?.text.trim() ?? '').isEmpty)
+        : false;
+    final configDetail = provider == TranslationProvider.google
+        ? '默认免费接口'
+        : needsKey
+        ? '尚未填写密钥'
+        : '已填写配置';
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text(
+                '翻译',
+                style: TextStyle(
+                  color: kInk,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: kSoftSurface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: kBorder),
+                ),
+                child: const Text(
+                  'OSC · /chatbox/input',
+                  style: TextStyle(
+                    color: kMuted,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Text(
+            '中文 → ${_translationTarget.label}',
+            key: const Key('translation-direction-summary'),
+            style: const TextStyle(
+              color: kInk,
+              fontSize: 34,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.3,
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '悬浮卡片不会随软件自动启动。点击下方“打开悬浮卡片”后，桌面才会显示独立、始终置顶、可拖动的小卡片；卡片只提供一个输入框，目标语言和 API 设置在右侧配置。',
+            style: TextStyle(color: kMuted, fontSize: 12.5, height: 1.4),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  label: '当前翻译 API',
+                  value: provider.label,
+                  detail: configDetail,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _MetricTile(
+                  label: '目标语言',
+                  value: _translationTarget.label,
+                  detail: '原文固定为中文',
+                ),
+              ),
+            ],
+          ),
+          if (needsKey) ...[
+            const SizedBox(height: 12),
+            Container(
+              key: const Key('translation-config-warning'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF7ED),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFFED7AA)),
+              ),
+              child: Text(
+                '当前 ${provider.label} 尚未填写'
+                '${provider == TranslationProvider.baidu ? ' App ID 或密钥' : ' API Key'}，'
+                '请在右侧“翻译设置”中填写。',
+                style: const TextStyle(color: Color(0xFF9A3412), fontSize: 12),
+              ),
+            ),
+          ],
+          const SizedBox(height: 18),
+          const Text(
+            '使用方法',
+            style: TextStyle(
+              color: kMuted,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '1. 在右侧选择翻译 API 和目标语言（英文 / 日语 / 俄语）。\n'
+            '2. 点击“打开悬浮卡片”，在卡片唯一的输入框中输入中文。\n'
+            '3. 点击“翻译并发送”，结果会通过 OSC 发送到 VRChat；也可以使用“应用内翻译”。\n'
+            '翻译结果最多 144 字符、9 行；超出时会提示缩短原文。',
+            style: TextStyle(color: kInk, fontSize: 12.5, height: 1.6),
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              FilledButton(
+                key: const Key('open-floating-card-button'),
+                onPressed: _openFloatingCard,
+                style: FilledButton.styleFrom(
+                  backgroundColor: kAccent,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 44),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  textStyle: _buttonTextStyle(fontSize: 13.5),
+                ),
+                child: const Text('打开悬浮卡片'),
+              ),
+              OutlinedButton(
+                key: const Key('open-translation-dialog-button'),
+                onPressed: _openTranslationDialog,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: kInk,
+                  minimumSize: const Size(0, 44),
+                  side: const BorderSide(color: kBorder),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  textStyle: _buttonTextStyle(fontSize: 13.5),
+                ),
+                child: const Text('应用内翻译'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTranslationSettingsPanel({required bool oscLocked}) {
+    final provider = _translationProvider;
+    final providerHint = switch (provider) {
+      TranslationProvider.google => '默认使用 Google 翻译，无需填写 API Key。',
+      TranslationProvider.baidu => '使用百度翻译开放平台接口，需要 App ID 和密钥。',
+      TranslationProvider.other => '使用自定义的 OpenAI 兼容 Chat Completions 接口。API Key、API 地址和模型全部由用户自行填写，不内置任何默认值。',
+      _ => '使用 OpenAI 兼容的 Chat Completions 接口。API 地址和模型已内置，通常只需填写 API Key；也可以修改为自己的兼容地址。',
+    };
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '翻译设置',
+            style: TextStyle(
+              color: kInk,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 16),
+          const _FieldLabel('翻译 API'),
+          InputDecorator(
+            decoration: _inputDecoration(
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 4,
+              ),
+            ),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<TranslationProvider>(
+                key: const Key('translation-provider-dropdown'),
+                value: provider,
+                isDense: true,
+                isExpanded: true,
+                onChanged: _selectTranslationProvider,
+                style: const TextStyle(
+                  color: kInk,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+                items: <DropdownMenuItem<TranslationProvider>>[
+                  for (final item in TranslationProvider.values)
+                    DropdownMenuItem<TranslationProvider>(
+                      value: item,
+                      child: Text(item.label),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            providerHint,
+            style: const TextStyle(color: kMuted, fontSize: 11.5, height: 1.4),
+          ),
+          if (provider == TranslationProvider.baidu) ...[
+            const SizedBox(height: 14),
+            TextField(
+              key: const Key('translation-baidu-appid-field'),
+              controller: _translationBaiduAppIdController,
+              style: const TextStyle(color: kInk, fontSize: 14),
+              decoration: _inputDecoration(
+                labelText: 'App ID',
+                hintText: '百度翻译开放平台 App ID',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              key: const Key('translation-baidu-secret-field'),
+              controller: _translationBaiduSecretController,
+              obscureText: true,
+              style: const TextStyle(color: kInk, fontSize: 14),
+              decoration: _inputDecoration(
+                labelText: '密钥',
+                hintText: '百度翻译开放平台密钥',
+              ),
+            ),
+          ] else if (provider.isAi) ...[
+            const SizedBox(height: 14),
+            TextField(
+              key: const Key('translation-api-key-field'),
+              controller: _translationKeyControllers[provider],
+              obscureText: true,
+              style: const TextStyle(color: kInk, fontSize: 14),
+              decoration: _inputDecoration(
+                labelText: 'API Key',
+                hintText: provider == TranslationProvider.other
+                    ? '填写其他 AI 的 API Key'
+                    : provider == TranslationProvider.openai
+                    ? 'sk-...'
+                    : '填写 ${provider.label} 的 API Key',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              key: const Key('translation-api-url-field'),
+              controller: _translationUrlControllers[provider],
+              keyboardType: TextInputType.url,
+              style: const TextStyle(color: kInk, fontSize: 14),
+              decoration: _inputDecoration(
+                labelText: 'API 地址',
+                hintText: provider == TranslationProvider.other
+                    ? '例如 https://example.com/v1/chat/completions'
+                    : provider.defaultApiUrl,
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (provider == TranslationProvider.other) ...[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('translation-model-field'),
+                      controller: _translationModelControllers[provider],
+                      style: const TextStyle(color: kInk, fontSize: 14),
+                      decoration: _inputDecoration(
+                        labelText: '模型（必填）',
+                        hintText: '例如 gpt-4o-mini',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  OutlinedButton(
+                    key: const Key('translation-fetch-models-button'),
+                    onPressed: _translationModelsLoading
+                        ? null
+                        : () => unawaited(_fetchTranslationModels()),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kInk,
+                      minimumSize: const Size(0, 46),
+                      side: const BorderSide(color: kBorder),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      textStyle: _buttonTextStyle(fontSize: 12.5),
+                    ),
+                    child: _translationModelsLoading
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('获取模型'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              if (_translationModelsLoading)
+                const Text(
+                  '正在获取模型列表...',
+                  style: TextStyle(color: kMuted, fontSize: 11.5, height: 1.4),
+                )
+              else if (_translationModelsError != null)
+                Text(
+                  '获取模型列表失败：$_translationModelsError',
+                  style: const TextStyle(
+                    color: kDanger,
+                    fontSize: 11.5,
+                    height: 1.4,
+                  ),
+                )
+              else if (_translationModels.isEmpty)
+                const Text(
+                  '填写 API 地址后会自动获取模型列表（API Key 可选，不需要 Key 的接口也能获取）；也可以手动填写模型。',
+                  style: TextStyle(color: kMuted, fontSize: 11.5, height: 1.4),
+                )
+              else ...[
+                InputDecorator(
+                  decoration: _inputDecoration(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      key: const Key('translation-model-dropdown'),
+                      value:
+                          _translationModelOptions().contains(
+                            _translationModelControllers[provider]!.text.trim(),
+                          )
+                          ? _translationModelControllers[provider]!.text.trim()
+                          : null,
+                      hint: const Text('选择模型'),
+                      isDense: true,
+                      isExpanded: true,
+                      onChanged: (value) {
+                        if (value != null) {
+                          _setTranslationModel(value);
+                        }
+                      },
+                      style: const TextStyle(
+                        color: kInk,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      items: <DropdownMenuItem<String>>[
+                        for (final model in _translationModelOptions())
+                          DropdownMenuItem<String>(
+                            value: model,
+                            child: Text(
+                              model,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '已从 API 获取 ${_translationModels.length} 个模型；可在上方下拉框选择，或直接修改模型输入框。',
+                  style: const TextStyle(
+                    color: kMuted,
+                    fontSize: 11.5,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+            ] else ...[
+              const _FieldLabel('模型'),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: InputDecorator(
+                      decoration: _inputDecoration(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 4,
+                        ),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          key: const Key('translation-model-dropdown'),
+                          value:
+                              _translationModelControllers[provider]!.text
+                                  .trim()
+                                  .isEmpty
+                              ? null
+                              : _translationModelControllers[provider]!.text
+                                    .trim(),
+                          isDense: true,
+                          isExpanded: true,
+                          onChanged: (value) {
+                            if (value != null) {
+                              _setTranslationModel(value);
+                            }
+                          },
+                          style: const TextStyle(
+                            color: kInk,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          items: <DropdownMenuItem<String>>[
+                            for (final model in _translationModelOptions())
+                              DropdownMenuItem<String>(
+                                value: model,
+                                child: Text(
+                                  model,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  OutlinedButton(
+                    key: const Key('translation-fetch-models-button'),
+                    onPressed: _translationModelsLoading
+                        ? null
+                        : () => unawaited(_fetchTranslationModels()),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kInk,
+                      minimumSize: const Size(0, 46),
+                      side: const BorderSide(color: kBorder),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      textStyle: _buttonTextStyle(fontSize: 12.5),
+                    ),
+                    child: _translationModelsLoading
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('获取模型'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _translationModelsLoading
+                    ? '正在自动获取模型列表...'
+                    : _translationModelsError != null
+                    ? '获取模型列表失败：$_translationModelsError'
+                    : _translationModels.isEmpty
+                    ? '会自动获取模型列表（API Key 可选，不需要 Key 的接口也能获取），也可点击“获取模型”。'
+                    : '已从 API 获取 ${_translationModels.length} 个模型，点击可重新获取。',
+                style: TextStyle(
+                  color: _translationModelsError != null ? kDanger : kMuted,
+                  fontSize: 11.5,
+                  height: 1.4,
+                ),
+              ),
+            ],
+          ],
+          const SizedBox(height: 14),
+          const _FieldLabel('目标语言'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _OptionChip(
+                key: const Key('translation-setting-target-en'),
+                label: '英文',
+                selected: _translationTarget == TranslationTarget.english,
+                enabled: true,
+                onTap: () =>
+                    _selectTranslationTarget(TranslationTarget.english),
+              ),
+              _OptionChip(
+                key: const Key('translation-setting-target-ja'),
+                label: '日语',
+                selected: _translationTarget == TranslationTarget.japanese,
+                enabled: true,
+                onTap: () =>
+                    _selectTranslationTarget(TranslationTarget.japanese),
+              ),
+              _OptionChip(
+                key: const Key('translation-setting-target-ru'),
+                label: '俄语',
+                selected: _translationTarget == TranslationTarget.russian,
+                enabled: true,
+                onTap: () =>
+                    _selectTranslationTarget(TranslationTarget.russian),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '目前支持中文翻译成英文、日语和俄语。API Key 等敏感信息只保存在本机的设置文件中，请勿把设置文件分享给别人。',
+            style: TextStyle(color: kMuted, fontSize: 11.5, height: 1.4),
+          ),
+          const SizedBox(height: 10),
+          const Divider(height: 1, color: kBorder),
+          const SizedBox(height: 14),
+          const _FieldLabel('VRChat OSC'),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 4,
+                child: TextField(
+                  key: const Key('host-field'),
+                  controller: _hostController,
+                  enabled: !oscLocked,
+                  style: const TextStyle(color: kInk, fontSize: 14),
+                  decoration: _inputDecoration(
+                    labelText: '地址',
+                    hintText: '127.0.0.1',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  key: const Key('port-field'),
+                  controller: _portController,
+                  enabled: !oscLocked,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(color: kInk, fontSize: 14),
+                  decoration: _inputDecoration(
+                    labelText: '端口',
+                    hintText: '9000',
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_oscError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 5, left: 2),
+              child: Text(
+                _oscError!,
+                style: const TextStyle(color: kDanger, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 6),
+          const Text(
+            '翻译结果发送到与其他页面相同的 VRChat OSC 目标。',
+            style: TextStyle(color: kMuted, fontSize: 11.5),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Panel extends StatelessWidget {
+  const _Panel({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: const <BoxShadow>[
+          BoxShadow(
+            color: Color(0x0D182033),
+            blurRadius: 24,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.white,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(22),
+          side: const BorderSide(color: kBorder),
+        ),
+        child: Padding(padding: const EdgeInsets.all(24), child: child),
+      ),
+    );
+  }
+}
+
+class _NavItem extends StatelessWidget {
+  const _NavItem({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.running,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final bool running;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            decoration: BoxDecoration(
+              color: selected ? kAccentSoft : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: selected ? kAccent : kInk,
+                      fontSize: 14,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+                if (running)
+                  const Text(
+                    '运行中',
+                    style: TextStyle(
+                      color: kAccent,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MetricTile extends StatelessWidget {
+  const _MetricTile({
+    required this.label,
+    required this.value,
+    required this.detail,
+  });
+
+  final String label;
+  final String value;
+  final String detail;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: kSoftSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: kBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(color: kMuted, fontSize: 11.5)),
+          const SizedBox(height: 4),
+          Text(
+            value,
+            style: const TextStyle(
+              color: kInk,
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              height: 1.1,
+              fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            detail,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: kMuted, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _OptionChip extends StatelessWidget {
+  const _OptionChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: enabled ? onTap : null,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            color: selected ? kAccentSoft : kSoftSurface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: selected ? kAccent : kBorder),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: enabled ? (selected ? kAccent : kInk) : kMuted,
+              fontSize: 12.5,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusPill extends StatelessWidget {
+  const _StatusPill({required this.running});
+
+  final bool running;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('status-pill'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: running ? kSuccessSoft : const Color(0xFFF2F4F7),
+        borderRadius: BorderRadius.circular(100),
+        border: Border.all(color: running ? const Color(0xFFABEFC6) : kBorder),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              color: running ? kSuccess : kMuted,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            running ? '运行中' : '已停止',
+            style: TextStyle(
+              color: running ? const Color(0xFF067647) : kMuted,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ErrorBanner extends StatelessWidget {
+  const _ErrorBanner({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: kDangerSoft,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFFECDCA)),
+      ),
+      child: Text(
+        message,
+        style: const TextStyle(
+          color: Color(0xFFB42318),
+          fontSize: 12.5,
+          height: 1.35,
+        ),
+      ),
+    );
+  }
+}
+
+class _FieldLabel extends StatelessWidget {
+  const _FieldLabel(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Text(
+        text,
+        style: const TextStyle(
+          color: kInk,
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+class _TimeZoneSelector extends StatelessWidget {
+  const _TimeZoneSelector({
+    required this.label,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: const Key('timezone-selector'),
+        borderRadius: BorderRadius.circular(12),
+        onTap: enabled ? onTap : null,
+        child: InputDecorator(
+          isEmpty: false,
+          decoration: _inputDecoration(labelText: '时区', enabled: enabled),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: enabled ? kInk : kMuted,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+InputDecoration _inputDecoration({
+  String? labelText,
+  String? hintText,
+  bool enabled = true,
+  EdgeInsetsGeometry contentPadding = const EdgeInsets.symmetric(
+    horizontal: 12,
+    vertical: 14,
+  ),
+}) {
+  final border = OutlineInputBorder(
+    borderRadius: BorderRadius.circular(12),
+    borderSide: const BorderSide(color: kBorder),
+  );
+  return InputDecoration(
+    labelText: labelText,
+    hintText: hintText,
+    enabled: enabled,
+    filled: true,
+    fillColor: enabled ? Colors.white : kSoftSurface,
+    isDense: true,
+    contentPadding: contentPadding,
+    labelStyle: const TextStyle(color: kMuted, fontSize: 13),
+    floatingLabelStyle: const TextStyle(color: kAccent, fontSize: 12.5),
+    hintStyle: const TextStyle(color: Color(0xFF98A2B3), fontSize: 13.5),
+    border: border,
+    enabledBorder: border,
+    disabledBorder: border,
+    focusedBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: const BorderSide(color: kAccent, width: 1.5),
+    ),
+  );
+}
+
+String _two(int value) => value.toString().padLeft(2, '0');
+
+TextStyle _buttonTextStyle({required double fontSize}) {
+  return TextStyle(
+    fontSize: fontSize,
+    fontWeight: FontWeight.w600,
+    locale: const Locale('zh', 'CN'),
+    fontFamilyFallback: kChineseFontFallback,
+  );
+}
+
+ClockTimeZone _parseStoredTimeZone(String value) {
+  try {
+    return ClockTimeZone.parse(value);
+  } on FormatException {
+    return ClockTimeZone.parse('UTC+8');
+  }
+}
+
+ClockPrecision _parseStoredPrecision(String value) {
+  return switch (value) {
+    'date' => ClockPrecision.date,
+    'hour' => ClockPrecision.hour,
+    'minute' => ClockPrecision.minute,
+    _ => ClockPrecision.second,
+  };
+}
+
+String _formatGigabytes(int bytes, int decimals) {
+  return (bytes / (1024 * 1024 * 1024)).toStringAsFixed(decimals);
+}
+
+String _formatFrequencyGhz(double megahertz) {
+  if (megahertz <= 0) {
+    return '频率未知';
+  }
+  return '${(megahertz / 1000).toStringAsFixed(2)} GHz';
+}
+
+String _formatLocalTime(DateTime value) {
+  return '${_two(value.hour)}:${_two(value.minute)}:${_two(value.second)}';
+}

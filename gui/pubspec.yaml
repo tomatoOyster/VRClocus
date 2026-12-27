@@ -1,0 +1,24 @@
+name: vrc_clock_gui
+description: 简洁的 VRChat OSC 报时桌面界面。
+publish_to: 'none'
+version: 1.0.0+17
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  crypto: ^3.0.6
+  ffi: ^2.1.0
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  vrc_clock:
+    path: ..
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
