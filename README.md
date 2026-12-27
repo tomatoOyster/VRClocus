@@ -1,6 +1,6 @@
 # VRClocus
 
-用 Dart 和 VRChat OSC 实现的自动报时、硬件/网络状态、翻译、位置展示与桌面工具 **VRClocus**，包含 **Flutter Windows 桌面界面** 和 **CLI**。当前版本为 **V2.1.0 正式版（哔哩哔哩直播弹幕桥）**。
+用 Dart 和 VRChat OSC 实现的自动报时、硬件/网络状态、翻译、位置展示与桌面工具 **VRClocus**，包含 **Flutter Windows 桌面界面** 和 **CLI**。当前版本为 **V2.1.1 正式版（哔哩哔哩直播弹幕桥）**。
 
 ![VRClocus界面](docs/gui-preview.png)
 
@@ -12,7 +12,7 @@
 
 ### 安装程序（单个 exe）
 
-运行 `dist\VRClocus_Setup_2.1.0.exe`，按界面提示安装即可。它是一个自包含的安装程序，里面已经嵌入完整的 GUI 文件：
+运行 `dist\VRClocus_Setup_2.1.1.exe`，按界面提示安装即可。它是一个自包含的安装程序，里面已经嵌入完整的 GUI 文件：
 
 - 默认安装到 `D:\VRClocus`，可以直接修改输入框，或点击“浏览...”选择其他位置。
 - 安装到开始菜单，并可选择创建桌面快捷方式。
@@ -29,7 +29,7 @@
 
 已构建好的 Windows x64 版本：
 
-- 解压 `dist/VRClocus-2.1.0-windows-x64.zip` 后运行里面的 `VRClocus.exe`
+- 解压 `dist/VRClocus-2.1.1-windows-x64.zip` 后运行里面的 `VRClocus.exe`
 - 或直接运行 `build\VRClocus\VRClocus.exe`
 
 `VRClocus.exe` 需要和 `data` 文件夹、`flutter_windows.dll` 放在一起，不能只复制 exe 文件；同目录的 `VRClocusFloat.exe` 是独立翻译悬浮卡片，`VRClocusLocation.exe` 是位置页使用的 Windows 定位辅助程序，`VRClocusFileDialog.exe` 是设置导入导出使用的系统文件选择对话框，也需要保留。Flutter Windows 目前不支持把桌面应用静态编译成单个独立 exe；安装程序只是把这套文件嵌入并安装到所选目录，官方免安装分发方式仍然是这种“exe + DLL + data 文件夹”目录或 zip。
@@ -208,7 +208,7 @@ Adapter WLAN
 - **连接方式**：输入直播间号或粘贴 `https://live.bilibili.com/...` 链接。主程序自己完成匿名 buvid、WBI 签名、获取弹幕服务器、WebSocket 连接、心跳与断线自动重连（指数退避，最长 30 秒）；不需要登录，不会向直播间发言。
 - **协议实现**：16 字节大端 Bilibili 直播包协议、zlib 嵌套包（认证时请求 protover=2）、心跳 op2；`INTERACT_WORD_V2` 的 `data.pb` 使用轻量 protobuf 解析，兼容旧版 `INTERACT_WORD`、`DANMU_MSG`、`SEND_GIFT`、`GUARD_BUY`、`SUPER_CHAT_MESSAGE`。
 - **事件开关**：弹幕、礼物、舰长/提督/总督、醒目留言、进场欢迎、关注、分享可分别开关。
-- **过滤与冷却**：关键词屏蔽（逗号或换行分隔）、正则过滤、原文字数上限（40/80/120/200）、同一用户冷却（0/3/5/10/30/60 秒）、全局发送间隔（1–10 秒防刷屏）、重复弹幕去重窗口（0–120 秒）；发送队列上限 50 条，队列满会记录“已丢弃”及原因。
+- **过滤与冷却**：关键词屏蔽（逗号或换行分隔）、正则过滤、原文字数上限（40/80/120/200）、同一用户冷却（0/3/5/10/30/60 秒）、全局发送间隔（2/3/5/10 秒防刷屏；VRChat 聊天框有约 1.5 秒的隐形软限制，低于 2 秒可能被静默忽略，因此 2.1.1 起移除 1 秒选项并自动把旧设置迁移为 2 秒）、重复弹幕去重窗口（0–120 秒）；发送队列上限 50 条，队列满会记录“已丢弃”及原因。队列支持优先级：弹幕、礼物、舰长、醒目留言优先于进场/关注/分享，队列满时低优先级事件先让位。
 - **播报模板**：弹幕、礼物/舰长、醒目留言、进场/关注/分享四类模板可编辑，支持变量 `{user}`、`{text}`、`{original}`、`{gift}`、`{count}`、`{price}`、`{action}`、`{kind}`；自动压为单行，超过 VRChat 聊天框限制（144 字符 / 9 行）会自动截断并记录。
 - **翻译**：可开关“翻译弹幕与醒目留言”，复用“翻译”页的 API 和目标语言；只翻译包含中文的文本，带内存缓存，失败时回退原文并计入“翻译失败”。
 - **状态可视化**：显示直播间标题/开播状态/热度、连接状态、收到/已发送/已过滤/已忽略/队列/翻译失败/丢弃数量，以及最近 12 条实时事件（原始内容、最终发送文本、过滤或失败原因）。
@@ -313,7 +313,7 @@ VR HUD 已从侧边栏移入 **设置 → 实验性功能 → 打开实验性功
 | `installer/Installer.cs` | 安装界面、默认目录 `D:\VRClocus`、目录选择、解压内嵌 payload、快捷方式和卸载登记。 |
 | `installer/Uninstaller.cs` | 卸载确认界面、按安装清单删除文件、移除快捷方式/注册信息并清理安装目录。 |
 | `installer/Common.cs` | 安装器和卸载器共用的产品信息、快捷方式与注册表逻辑。 |
-| `installer/build.ps1` | 把 GUI Release、卸载器和 payload 打包编译成单个 `dist\VRClocus_Setup_2.1.0.exe`。 |
+| `installer/build.ps1` | 把 GUI Release、卸载器和 payload 打包编译成单个 `dist\VRClocus_Setup_2.1.1.exe`。 |
 | `installer/app.manifest` | `asInvoker` 权限声明、Windows 兼容性和 DPI 感知。 |
 
 重新生成安装程序（在仓库根目录执行）：

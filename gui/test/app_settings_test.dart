@@ -145,6 +145,11 @@ void main() {
     expect(settings.liveShowFollow, isFalse);
     expect(settings.liveMaxTextLength, 80);
     expect(settings.liveGlobalCooldownSeconds, 2);
+    expect(
+      AppSettings.fromJson(<String, dynamic>{'liveGlobalCooldownSeconds': 1})
+          .liveGlobalCooldownSeconds,
+      2,
+    );
     expect(settings.liveTranslate, isFalse);
     expect(settings.livePauseOtherTasks, isTrue);
     expect(

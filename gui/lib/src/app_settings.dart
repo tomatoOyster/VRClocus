@@ -426,7 +426,7 @@ class AppSettings {
       ),
       liveGlobalCooldownSeconds: _intIn(
         json['liveGlobalCooldownSeconds'],
-        const <int>{1, 2, 3, 5, 10},
+        const <int>{2, 3, 5, 10},
         defaults.liveGlobalCooldownSeconds,
       ),
       liveDuplicateWindowSeconds: _intIn(

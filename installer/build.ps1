@@ -10,7 +10,7 @@ $payloadDir = Join-Path $workDir 'payload'
 $payloadZip = Join-Path $workDir 'VrcClockPayload.zip'
 $manifestPath = Join-Path $sourceDir 'app.manifest'
 $iconPath = Join-Path $root 'gui\windows\runner\resources\app_icon.ico'
-$version = '2.1.0'
+$version = '2.1.1'
 $setupPath = Join-Path $distDir ('VRClocus_Setup_' + $version + '.exe')
 
 if (-not (Test-Path -LiteralPath (Join-Path $guiRelease 'VRClocus.exe'))) {

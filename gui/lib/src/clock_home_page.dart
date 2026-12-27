@@ -2186,12 +2186,37 @@ class _ClockHomePageState extends State<ClockHomePage> {
       truncated: truncated,
     );
     _addLiveFeed(item);
+    final highPriority =
+        event.kind == LiveEventKind.danmaku ||
+        event.kind == LiveEventKind.gift ||
+        event.kind == LiveEventKind.guard ||
+        event.kind == LiveEventKind.superChat;
     if (_liveQueue.length >= 50) {
-      _liveDropped++;
-      _updateLiveFeed(item.id, status: '已丢弃', reason: '发送队列已满');
-      return;
+      var accepted = false;
+      if (highPriority) {
+        _LiveOutgoing? lowItem;
+        for (final queued in _liveQueue) {
+          if (!queued.highPriority) lowItem = queued;
+        }
+        if (lowItem != null) {
+          final removed = lowItem;
+          _liveQueue.remove(removed);
+          _liveDropped++;
+          _updateLiveFeed(
+            removed.feedId,
+            status: '已丢弃',
+            reason: '队列已满，低优先级事件让位给弹幕/礼物',
+          );
+          accepted = true;
+        }
+      }
+      if (!accepted) {
+        _liveDropped++;
+        _updateLiveFeed(item.id, status: '已丢弃', reason: '发送队列已满');
+        return;
+      }
     }
-    _liveQueue.add(_LiveOutgoing(item.id, clipped));
+    _liveQueue.add(_LiveOutgoing(item.id, clipped, highPriority: highPriority));
     _scheduleLiveDrain();
   }
 
@@ -2229,7 +2254,15 @@ class _ClockHomePageState extends State<ClockHomePage> {
           await Future<void>.delayed(_liveNextSendAt.difference(now));
           continue;
         }
-        final item = _liveQueue.removeFirst();
+        _LiveOutgoing? prioritized;
+        for (final queued in _liveQueue) {
+          if (queued.highPriority) {
+            prioritized = queued;
+            break;
+          }
+        }
+        final item = prioritized ?? _liveQueue.first;
+        _liveQueue.remove(item);
         try {
           await _sendTranslatedMessage(item.text);
           _liveSent++;
@@ -5254,8 +5287,17 @@ class _ClockHomePageState extends State<ClockHomePage> {
             key: const Key('live-global-cooldown-dropdown'),
             label: '全局发送间隔（防刷屏）',
             value: _liveGlobalCooldownSeconds,
-            options: const {1: '1 秒', 2: '2 秒', 3: '3 秒', 5: '5 秒', 10: '10 秒'},
+            options: const {2: '2 秒（推荐）', 3: '3 秒', 5: '5 秒', 10: '10 秒'},
             onChanged: (value) => _setLiveInt('globalCooldown', value),
+          ),
+          const SizedBox(height: 5),
+          const Text(
+            'VRChat 聊天框有隐形的发送频率限制：约 1.5 秒内连续写入可能被静默丢弃，甚至触发短暂禁言。程序已移除 1 秒选项，请保持至少 2 秒，并避免同时开启其他定时播报。',
+            style: TextStyle(
+              color: Color(0xFF92400E),
+              fontSize: 11.5,
+              height: 1.45,
+            ),
           ),
           const SizedBox(height: 10),
           _liveDropdown(
@@ -7587,9 +7629,10 @@ class _ClockHomePageState extends State<ClockHomePage> {
 }
 
 class _LiveOutgoing {
-  const _LiveOutgoing(this.feedId, this.text);
+  const _LiveOutgoing(this.feedId, this.text, {required this.highPriority});
   final int feedId;
   final String text;
+  final bool highPriority;
 }
 
 class _LiveFeedItem {
